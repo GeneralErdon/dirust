@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 
 use crate::plan::FileStamp;
 
+pub mod mover;
 mod noreplace;
 mod real;
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod faulty;
 
 pub use real::RealFs;
 

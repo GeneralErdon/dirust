@@ -32,5 +32,9 @@ blake3.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 
+[[test]]
+name = "fs_mover"
+required-features = ["test-util"]
+
 [lints]
 workspace = true
