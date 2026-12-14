@@ -1,0 +1,245 @@
+//! Standard app directories, protected paths and path-shape checks.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+
+/// Where dirust keeps its config and data (journal, lock).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDirs {
+    /// Config dir (templates, `config.toml`).
+    pub config_dir: PathBuf,
+    /// Data dir (journal, apply lock).
+    pub data_dir: PathBuf,
+}
+
+/// Errors resolving or checking paths.
+#[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
+pub enum PathsError {
+    /// A path that must be absolute is relative.
+    #[error("path is not absolute: {}", .0.display())]
+    NotAbsolute(PathBuf),
+    /// A path contains `.` or `..` components.
+    #[error("path is not normalized: {}", .0.display())]
+    NotNormalized(PathBuf),
+    /// The home directory could not be determined.
+    #[error("cannot determine the home directory")]
+    NoHome,
+}
+
+const ENV_CONFIG_DIR: &str = "DIRUST_CONFIG_DIR";
+const ENV_DATA_DIR: &str = "DIRUST_DATA_DIR";
+
+impl AppDirs {
+    /// Standard dirs, overridable with `DIRUST_CONFIG_DIR` / `DIRUST_DATA_DIR`.
+    pub fn discover() -> Result<AppDirs, PathsError> {
+        AppDirs::discover_from(|key| std::env::var_os(key))
+    }
+
+    /// Like [`AppDirs::discover`] with an injectable environment. Overrides are
+    /// used only when set to an absolute path.
+    pub fn discover_from(env: impl Fn(&str) -> Option<OsString>) -> Result<AppDirs, PathsError> {
+        let absolute = |key: &str| env(key).map(PathBuf::from).filter(|p| p.is_absolute());
+        let config_override = absolute(ENV_CONFIG_DIR);
+        let data_override = absolute(ENV_DATA_DIR);
+        let project = || directories::ProjectDirs::from("", "", "dirust").ok_or(PathsError::NoHome);
+        let config_dir = match config_override {
+            Some(dir) => dir,
+            None => project()?.config_dir().to_path_buf(),
+        };
+        let data_dir = match data_override {
+            Some(dir) => dir,
+            None => project()?.data_dir().to_path_buf(),
+        };
+        Ok(AppDirs {
+            config_dir,
+            data_dir,
+        })
+    }
+
+    /// `data_dir/journal.db`.
+    pub fn journal_path(&self) -> PathBuf {
+        self.data_dir.join("journal.db")
+    }
+
+    /// `data_dir/apply.lock`.
+    pub fn lock_path(&self) -> PathBuf {
+        self.data_dir.join("apply.lock")
+    }
+}
+
+/// The current user's home directory.
+pub fn home_dir() -> Result<PathBuf, PathsError> {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.home_dir().to_path_buf())
+        .ok_or(PathsError::NoHome)
+}
+
+/// Paths dirust must never move, remove or write into.
+#[derive(Debug, Clone)]
+pub struct ProtectedPaths {
+    /// Protected as the path itself (contents allowed): home and its ancestors.
+    exact: Vec<PathBuf>,
+    /// Protected with everything inside, checked before exemptions.
+    always: Vec<PathBuf>,
+    /// Allowed even when inside a system subtree.
+    exempt: Vec<PathBuf>,
+    /// Protected with everything inside: system dirs.
+    subtrees: Vec<PathBuf>,
+    temp_dir: PathBuf,
+}
+
+#[cfg(unix)]
+const UNIX_SYSTEM_DIRS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/proc", "/run", "/sbin", "/sys",
+    "/usr", "/var",
+];
+
+#[cfg(target_os = "macos")]
+const MACOS_SYSTEM_DIRS: &[&str] = &["/System", "/Library", "/private", "/Applications"];
+
+#[cfg(unix)]
+const UNIX_EXEMPT_DIRS: &[&str] = &["/run/media", "/var/folders", "/private/var/folders"];
+
+impl ProtectedPaths {
+    /// Build the protected set for `home` and dirust's own dirs.
+    ///
+    /// Home, the app dirs and the temp dir are also added in canonical form when
+    /// they resolve to something else (e.g. `/home` -> `/var/home`), so checks on
+    /// resolved paths agree with checks on textual ones.
+    pub fn new(home: &Path, app: &AppDirs) -> ProtectedPaths {
+        let mut homes = vec![home.to_path_buf()];
+        push_canonical(&mut homes, home);
+
+        let mut exact = Vec::new();
+        for h in &homes {
+            exact.extend(h.ancestors().map(Path::to_path_buf));
+        }
+
+        let mut always = Vec::new();
+        for dir in [&app.config_dir, &app.data_dir] {
+            always.push(dir.clone());
+            push_canonical(&mut always, dir);
+        }
+
+        let raw_temp = std::env::temp_dir();
+        let temp_dir = std::fs::canonicalize(&raw_temp).unwrap_or_else(|_| raw_temp.clone());
+
+        let mut exempt = homes;
+        exempt.push(raw_temp);
+        exempt.push(temp_dir.clone());
+        #[cfg(unix)]
+        exempt.extend(UNIX_EXEMPT_DIRS.iter().map(PathBuf::from));
+
+        let mut subtrees: Vec<PathBuf> = Vec::new();
+        #[cfg(unix)]
+        subtrees.extend(UNIX_SYSTEM_DIRS.iter().map(PathBuf::from));
+        #[cfg(target_os = "macos")]
+        subtrees.extend(MACOS_SYSTEM_DIRS.iter().map(PathBuf::from));
+        #[cfg(windows)]
+        for key in [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ] {
+            if let Some(dir) = std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                subtrees.push(dir);
+            }
+        }
+
+        ProtectedPaths {
+            exact,
+            always,
+            exempt,
+            subtrees,
+            temp_dir,
+        }
+    }
+
+    /// Whether `path` must not be touched.
+    pub fn is_protected(&self, path: &Path) -> bool {
+        if is_fs_root(path) || self.exact.iter().any(|p| same_path(path, p)) {
+            return true;
+        }
+        if self.always.iter().any(|p| is_within(path, p)) {
+            return true;
+        }
+        if self.exempt.iter().any(|p| is_within(path, p)) {
+            return false;
+        }
+        self.subtrees.iter().any(|p| is_within(path, p))
+    }
+
+    /// Canonicalized OS temp dir (for the temp-path rule).
+    pub fn temp_dir(&self) -> &Path {
+        &self.temp_dir
+    }
+}
+
+fn push_canonical(into: &mut Vec<PathBuf>, path: &Path) {
+    if let Ok(canonical) = std::fs::canonicalize(path)
+        && !same_path(&canonical, path)
+    {
+        into.push(canonical);
+    }
+}
+
+/// `/` or a drive/UNC root: only prefix and root components.
+fn is_fs_root(path: &Path) -> bool {
+    path.components()
+        .all(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+}
+
+/// Absolute, with no `.` or `..` segments anywhere in the text.
+pub fn check_normalized_absolute(path: &Path) -> Result<(), PathsError> {
+    if !path.is_absolute() {
+        return Err(PathsError::NotAbsolute(path.to_path_buf()));
+    }
+    // `Path::components` silently drops interior `.`, so inspect the raw text.
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let has_dot_segment = bytes
+        .split(|&b| b == b'/' || (cfg!(windows) && b == b'\\'))
+        .any(|seg| seg == b"." || seg == b"..");
+    if has_dot_segment {
+        return Err(PathsError::NotNormalized(path.to_path_buf()));
+    }
+    Ok(())
+}
+
+/// Component-wise `child` is `parent` or inside it (never a string prefix).
+pub fn is_within(child: &Path, parent: &Path) -> bool {
+    let mut child_parts = child.components();
+    for parent_part in parent.components() {
+        match child_parts.next() {
+            Some(child_part) if component_eq(child_part.as_os_str(), parent_part.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Within `parent` and not equal to it.
+pub fn is_strictly_within(child: &Path, parent: &Path) -> bool {
+    is_within(child, parent) && !same_path(child, parent)
+}
+
+/// Equal component-wise, with the platform's case rule.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    is_within(a, b) && a.components().count() == b.components().count()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn component_eq(a: &OsStr, b: &OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a == b || a.to_lowercase() == b.to_lowercase(),
+        _ => a == b,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn component_eq(a: &OsStr, b: &OsStr) -> bool {
+    a == b
+}

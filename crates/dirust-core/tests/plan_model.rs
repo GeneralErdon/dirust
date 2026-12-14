@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use dirust_core::plan::{
@@ -58,7 +57,7 @@ fn non_utf8_unix_path_roundtrips() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
 
-    let path = PathBuf::from(OsString::from_vec(b"/tmp/bad\xff".to_vec()));
+    let path = std::path::PathBuf::from(OsString::from_vec(b"/tmp/bad\xff".to_vec()));
     let mut plan = sample_plan();
     plan.actions = vec![Action::CreateDir { path }];
     let json = plan.to_json().unwrap();
