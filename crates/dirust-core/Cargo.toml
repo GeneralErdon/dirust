@@ -12,12 +12,23 @@ authors.workspace = true
 test-util = []
 
 [dependencies]
+blake3.workspace = true
 directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
+blake3.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 

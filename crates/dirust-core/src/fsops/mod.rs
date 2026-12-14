@@ -1,0 +1,52 @@
+//! Filesystem access behind a small trait, so tests can inject faults.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::plan::FileStamp;
+
+mod noreplace;
+mod real;
+
+pub use real::RealFs;
+
+#[cfg(all(unix, feature = "test-util"))]
+#[doc(hidden)]
+pub use noreplace::link_then_unlink;
+
+/// What a path is, without following symlinks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// Regular file.
+    File,
+    /// Directory.
+    Dir,
+    /// Symbolic link (never followed).
+    Symlink,
+    /// Anything else (socket, device, fifo…).
+    Other,
+}
+
+/// The filesystem operations the engine needs.
+pub trait FileSystem: Send + Sync {
+    /// lstat: never follows symlinks.
+    fn entry(&self, path: &Path) -> io::Result<(EntryKind, FileStamp)>;
+    /// Whether anything (even a dangling symlink) exists at `path`.
+    fn exists_no_follow(&self, path: &Path) -> io::Result<bool>;
+    /// Single level; `AlreadyExists` if present.
+    fn create_dir(&self, path: &Path) -> io::Result<()>;
+    /// Atomic, never replaces: `AlreadyExists` if `to` exists, `CrossesDevices` across filesystems.
+    fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Creates `to` with create_new, copies bytes, permissions and mtime, fsyncs.
+    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Full BLAKE3 hash of the file's content.
+    fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash>;
+    /// Remove a file (or symlink).
+    fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// rmdir: fails if not empty.
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
+    /// Durably persist directory entries (Unix: open dir + sync_all; Windows: no-op, see WRITE_THROUGH).
+    fn sync_dir(&self, path: &Path) -> io::Result<()>;
+    /// Resolve symlinks into an absolute path (plain form, no `\\?\` on Windows disks).
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+}
