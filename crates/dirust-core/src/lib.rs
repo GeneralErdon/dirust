@@ -4,3 +4,6 @@
 //! plain structs and returns typed, serializable results so any interface (CLI,
 //! Tauri) can render them.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod pathcodec;
+pub mod plan;
