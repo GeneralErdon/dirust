@@ -5,6 +5,7 @@
 //! Tauri) can render them.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod execute;
 pub mod fsops;
 pub mod journal;
 pub mod pathcodec;

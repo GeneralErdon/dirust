@@ -173,6 +173,19 @@ impl ProtectedPaths {
         self.subtrees.iter().any(|p| is_within(path, p))
     }
 
+    /// Whether `path` may not be used as a plan root or destination: like
+    /// [`ProtectedPaths::is_protected`], except that home and its ancestors are
+    /// allowed (their contents may be organized; they themselves are never touched).
+    pub fn is_protected_container(&self, path: &Path) -> bool {
+        if is_fs_root(path) || self.always.iter().any(|p| is_within(path, p)) {
+            return true;
+        }
+        if self.exempt.iter().any(|p| is_within(path, p)) {
+            return false;
+        }
+        self.subtrees.iter().any(|p| is_within(path, p))
+    }
+
     /// Canonicalized OS temp dir (for the temp-path rule).
     pub fn temp_dir(&self) -> &Path {
         &self.temp_dir
