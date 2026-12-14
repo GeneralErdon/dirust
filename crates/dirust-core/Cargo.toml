@@ -1,0 +1,19 @@
+[package]
+name = "dirust-core"
+description = "Engine for dirust: plans, validation, journaled apply and undo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+test-util = []
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true
