@@ -129,6 +129,11 @@ fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// A path as a JSON value with the lossless codec (for interfaces building JSON).
+pub fn path_to_json(path: &Path) -> serde_json::Value {
+    serde_json::to_value(EncodedPath(path)).unwrap_or(serde_json::Value::Null)
+}
+
 /// `#[serde(with = "crate::pathcodec::serde_path")]` for `PathBuf` fields.
 pub mod serde_path {
     use super::{DecodedPath, EncodedPath};
