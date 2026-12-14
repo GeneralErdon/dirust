@@ -6,6 +6,8 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod fsops;
+pub mod journal;
 pub mod pathcodec;
 pub mod paths;
 pub mod plan;
+pub mod session;
