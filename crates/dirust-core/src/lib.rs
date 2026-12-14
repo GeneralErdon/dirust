@@ -11,4 +11,5 @@ pub mod journal;
 pub mod pathcodec;
 pub mod paths;
 pub mod plan;
+pub mod progress;
 pub mod session;

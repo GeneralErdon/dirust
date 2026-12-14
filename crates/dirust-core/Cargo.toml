@@ -38,5 +38,9 @@ tempfile.workspace = true
 name = "fs_mover"
 required-features = ["test-util"]
 
+[[test]]
+name = "execute"
+required-features = ["test-util"]
+
 [lints]
 workspace = true
