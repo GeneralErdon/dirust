@@ -2,86 +2,19 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dirust_core::execute::{ActionOutcome, ApplyContext, ApplyError, SkipReason, apply};
+mod common;
+
+use common::{World, exists, snapshot};
+use dirust_core::execute::{ActionOutcome, ApplyError, ApplyReport, SkipReason};
 use dirust_core::fsops::faulty::{Fault, FaultyFs, FsOp};
 use dirust_core::fsops::{FileSystem, RealFs};
 use dirust_core::journal::{ActionStatus, OperationStatus};
-use dirust_core::paths::{AppDirs, ProtectedPaths};
-use dirust_core::plan::{Action, OperationKind, PLAN_FORMAT_VERSION, Plan};
+use dirust_core::plan::{Action, Plan};
 use dirust_core::progress::{CancelToken, Event, NoProgress, ProgressSink};
 use dirust_core::session::Session;
-
-struct World {
-    _dir: tempfile::TempDir,
-    base: PathBuf,
-    root: PathBuf,
-    sorted: PathBuf,
-    protected: ProtectedPaths,
-}
-
-impl World {
-    fn new() -> World {
-        let dir = tempfile::tempdir().unwrap();
-        let base = RealFs.canonicalize(dir.path()).unwrap();
-        let root = base.join("root");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("a.txt"), b"alpha").unwrap();
-        fs::write(root.join("b.jpg"), b"bravo!").unwrap();
-        let home = base.join("home");
-        let app = AppDirs {
-            config_dir: base.join("cfg"),
-            data_dir: base.join("data"),
-        };
-        let protected = ProtectedPaths::new(&home, &app);
-        let sorted = root.join("sorted");
-        World {
-            _dir: dir,
-            base,
-            root,
-            sorted,
-            protected,
-        }
-    }
-
-    fn session(&self, fs: &dyn FileSystem) -> Session {
-        Session::open_at(
-            &self.base.join("data/apply.lock"),
-            &self.base.join("data/journal.db"),
-            fs,
-        )
-        .unwrap()
-    }
-
-    fn mv(&self, name: &str) -> Action {
-        let from = self.root.join(name);
-        let stamp = RealFs.entry(&from).unwrap().1;
-        Action::Move {
-            from,
-            to: self.sorted.join(name),
-            stamp,
-        }
-    }
-
-    fn plan(&self) -> Plan {
-        Plan {
-            format_version: PLAN_FORMAT_VERSION,
-            kind: OperationKind::Organize,
-            roots: vec![self.root.clone()],
-            dest: Some(self.sorted.clone()),
-            undo_of: None,
-            actions: vec![
-                Action::CreateDir {
-                    path: self.sorted.clone(),
-                },
-                self.mv("a.txt"),
-                self.mv("b.jpg"),
-            ],
-        }
-    }
-}
+use dirust_core::undo::build_undo_plan;
 
 #[derive(Default)]
 struct CountingProgress(AtomicUsize);
@@ -98,21 +31,8 @@ fn run(
     plan: &Plan,
     progress: &dyn ProgressSink,
     cancel: &CancelToken,
-) -> Result<dirust_core::execute::ApplyReport, ApplyError> {
-    apply(
-        plan,
-        ApplyContext {
-            fs,
-            session,
-            protected: &w.protected,
-            progress,
-            cancel,
-        },
-    )
-}
-
-fn exists(p: &Path) -> bool {
-    p.symlink_metadata().is_ok()
+) -> Result<ApplyReport, ApplyError> {
+    w.run_with(fs, session, plan, progress, cancel)
 }
 
 #[test]
@@ -174,6 +94,15 @@ fn existing_dir_is_unchanged_not_partial() {
     let rows = s.journal().actions(report.operation).unwrap();
     assert_eq!(rows[0].status, ActionStatus::Skipped);
     assert_eq!(rows[0].reason.as_deref(), Some("already_existed"));
+
+    let undo = build_undo_plan(s.journal(), None).unwrap();
+    let undone = w.run(&mut s, &undo).unwrap();
+    assert_eq!(undone.status, OperationStatus::Completed);
+    assert!(
+        exists(&w.sorted),
+        "undo must not remove a dir it did not create"
+    );
+    assert!(exists(&w.root.join("a.txt")));
 }
 
 #[test]
@@ -444,4 +373,27 @@ fn cancel_stops_after_the_current_action() {
     assert_eq!(report.outcomes.len(), 1);
     assert!(exists(&w.sorted));
     assert!(exists(&w.root.join("a.txt")));
+}
+
+#[test]
+fn cancel_mid_apply_then_undo_restores_tree() {
+    let w = World::new();
+    let before = snapshot(&w.root);
+    let mut s = w.session(&RealFs);
+    let cancel = CancelToken::default();
+    let report = run(
+        &w,
+        &RealFs,
+        &mut s,
+        &w.plan(),
+        &CancelAfterFirst(&cancel),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(report.status, OperationStatus::Cancelled);
+    assert_eq!(report.outcomes.len(), 1);
+    let undo = build_undo_plan(s.journal(), None).unwrap();
+    let undone = w.run(&mut s, &undo).unwrap();
+    assert_eq!(undone.status, OperationStatus::Completed);
+    assert_eq!(snapshot(&w.root), before);
 }

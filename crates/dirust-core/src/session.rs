@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::fsops::FileSystem;
 use crate::journal::lock::{ApplyLock, LockError};
+use crate::journal::reconcile::{Reconciled, reconcile};
 use crate::journal::{Journal, JournalError};
 use crate::paths::AppDirs;
 
@@ -11,6 +12,7 @@ use crate::paths::AppDirs;
 #[derive(Debug)]
 pub struct Session {
     journal: Journal,
+    reconciled: Vec<Reconciled>,
     _lock: ApplyLock,
 }
 
@@ -31,11 +33,12 @@ impl Session {
         Session::open_at(&dirs.lock_path(), &dirs.journal_path(), fs)
     }
 
-    /// Open with explicit paths: take the lock first, then the journal.
+    /// Open with explicit paths: take the lock, open the journal, then
+    /// reconcile pending actions left by a crash.
     pub fn open_at(
         lock_path: &Path,
         journal_path: &Path,
-        _fs: &dyn FileSystem,
+        fs: &dyn FileSystem,
     ) -> Result<Session, SessionError> {
         let lock = match ApplyLock::acquire(lock_path) {
             Ok(lock) => lock,
@@ -46,11 +49,18 @@ impl Session {
                 ))));
             }
         };
-        let journal = Journal::open(journal_path)?;
+        let mut journal = Journal::open(journal_path)?;
+        let reconciled = reconcile(&mut journal, fs)?;
         Ok(Session {
             journal,
+            reconciled,
             _lock: lock,
         })
+    }
+
+    /// Pending actions resolved when the session opened (tell the user).
+    pub fn reconciled(&self) -> &[Reconciled] {
+        &self.reconciled
     }
 
     /// Read access to the journal.

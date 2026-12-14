@@ -11,6 +11,7 @@ use crate::pathcodec::{DecodedPath, EncodedPath};
 use crate::plan::{Action, FileStamp, OperationKind, Plan};
 
 pub mod lock;
+pub mod reconcile;
 mod schema;
 
 /// Journal row id of an operation.
