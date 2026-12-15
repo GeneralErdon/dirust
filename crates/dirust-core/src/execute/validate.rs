@@ -102,6 +102,9 @@ pub enum ValidationError {
     /// Undoing an undo is not supported.
     #[error("an undo operation cannot be undone")]
     UndoOfUndo,
+    /// Only undo plans may name an operation to undo.
+    #[error("only an undo plan may set undo_of")]
+    UnexpectedUndoOf,
     /// An undo action does not reverse a journaled action (or is out of order).
     #[error("action {seq} does not reverse the journaled operation")]
     NotAnInverse {
@@ -151,6 +154,7 @@ impl ValidationError {
             | E::UndoTargetMissing
             | E::AlreadyUndone
             | E::UndoOfUndo
+            | E::UnexpectedUndoOf
             | E::Unresolvable { .. }
             | E::Journal(_) => None,
         }
@@ -177,6 +181,7 @@ impl ValidationError {
             | E::UndoTargetMissing
             | E::AlreadyUndone
             | E::UndoOfUndo
+            | E::UnexpectedUndoOf
             | E::NotAnInverse { .. }
             | E::Journal(_) => None,
         }
@@ -201,6 +206,7 @@ impl ValidationError {
             E::UndoTargetMissing => "undo_target_missing",
             E::AlreadyUndone => "already_undone",
             E::UndoOfUndo => "undo_of_undo",
+            E::UnexpectedUndoOf => "unexpected_undo_of",
             E::NotAnInverse { .. } => "not_an_inverse",
             E::InTempDir { .. } => "in_temp_dir",
             E::Unresolvable { .. } => "unresolvable",
@@ -387,6 +393,9 @@ pub fn validate(
 }
 
 fn validate_organize(plan: &Plan, v: &mut Validator<'_>) -> Result<(), ValidationError> {
+    if plan.undo_of.is_some() {
+        return Err(ValidationError::UnexpectedUndoOf);
+    }
     let [root] = plan.roots.as_slice() else {
         return Err(ValidationError::MissingRoot);
     };

@@ -132,6 +132,7 @@ impl From<ValidationError> for CliError {
             | ValidationError::UndoTargetMissing
             | ValidationError::AlreadyUndone
             | ValidationError::UndoOfUndo
+            | ValidationError::UnexpectedUndoOf
             | ValidationError::NotAnInverse { .. }
             | ValidationError::InTempDir { .. }
             | ValidationError::Unresolvable { .. } => ErrorCode::PlanRejected,
