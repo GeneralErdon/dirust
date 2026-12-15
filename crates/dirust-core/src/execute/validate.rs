@@ -516,9 +516,14 @@ fn validate_undo(
         return Err(ValidationError::AlreadyUndone);
     }
 
-    // The undo's roots are the original destination; the temp rule applies to them.
-    let mut roots_in_temp = !plan.roots.is_empty();
     for root in &plan.roots {
+        v.container(root)?;
+    }
+    // The temp rule follows the journaled operation, not the undo plan's own
+    // roots: if the original was allowed to take files out of the temp dir,
+    // its undo must be allowed to put them back.
+    let mut roots_in_temp = !record.roots.is_empty();
+    for root in &record.roots {
         let root = v.container(root)?;
         roots_in_temp &= v.in_temp(&root);
     }
