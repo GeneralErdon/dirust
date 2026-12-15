@@ -11,6 +11,24 @@ can be undone.
 - Never overwrites a file; moves across disks are copied, verified with BLAKE3
   and only then removed from the source.
 
+## Output contract (`--json`)
+
+Every command prints one envelope on stdout:
+
+```json
+{"ok": true,  "command": "apply", "data": { ... }}
+{"ok": false, "command": "apply", "error": {"code": "...", "message": "...", "details": { ... }}}
+```
+
+- `ok` says whether the command produced its result; **the exit code says how
+  it went**. An apply that ran but stopped early is `ok: true` with
+  `data.status: "stopped"` and exit 1, so the report (what was done) is not lost.
+- Exit codes: `0` success · `1` error or stopped · `2` usage · `3` confirmation
+  required · `4` partial or cancelled.
+- When a command recovered actions interrupted by an earlier crash, they are
+  listed in `data.reconciled` (or `error.details.reconciled`).
+- `--help` and `--version` print plain text even with `--json`.
+
 ## Build
 
 ```sh
