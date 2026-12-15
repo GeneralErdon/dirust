@@ -381,6 +381,16 @@ fn build_plan(fx: &Fx, choices: &[MoveChoice], remove_empty: bool) -> Plan {
         for &d in &choice.dirs {
             dir.push(dir_pool(d));
         }
+        // A folder chain through an existing non-directory (e.g. a file named
+        // like a pool dir when dest == root) makes the plan invalid by
+        // construction: validation rightly refuses it. Don't generate it.
+        let blocked = dir
+            .ancestors()
+            .take_while(|a| a.starts_with(&fx.dest))
+            .any(|a| fs::symlink_metadata(a).is_ok_and(|m| !m.is_dir()));
+        if blocked {
+            continue;
+        }
         let to = dir.join(file.file_name().unwrap());
         if key(&to) == key(file) || !target_keys.insert(key(&to)) {
             continue;
