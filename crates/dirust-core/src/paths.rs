@@ -85,6 +85,13 @@ pub struct ProtectedPaths {
     exempt: Vec<PathBuf>,
     /// Protected with everything inside: system dirs.
     subtrees: Vec<PathBuf>,
+    /// Per-user app data (macOS `~/Library`, Windows `%APPDATA%`,
+    /// `%LOCALAPPDATA%`): protected even inside home, except the temp dir.
+    user_data: Vec<PathBuf>,
+    /// Home itself (and its canonical form): a valid root or destination.
+    homes: Vec<PathBuf>,
+    /// The OS temp dir, as given and canonicalized.
+    temps: Vec<PathBuf>,
     temp_dir: PathBuf,
 }
 
@@ -124,9 +131,9 @@ impl ProtectedPaths {
         let raw_temp = std::env::temp_dir();
         let temp_dir = std::fs::canonicalize(&raw_temp).unwrap_or_else(|_| raw_temp.clone());
 
-        let mut exempt = homes;
-        exempt.push(raw_temp);
-        exempt.push(temp_dir.clone());
+        let temps = vec![raw_temp, temp_dir.clone()];
+        let mut exempt = homes.clone();
+        exempt.extend(temps.iter().cloned());
         #[cfg(unix)]
         exempt.extend(UNIX_EXEMPT_DIRS.iter().map(PathBuf::from));
 
@@ -150,34 +157,61 @@ impl ProtectedPaths {
             }
         }
 
+        #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
+        let mut user_data: Vec<PathBuf> = Vec::new();
+        #[cfg(target_os = "macos")]
+        for h in &homes {
+            user_data.push(h.join("Library"));
+        }
+        #[cfg(windows)]
+        for key in ["APPDATA", "LOCALAPPDATA"] {
+            if let Some(dir) = std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+            {
+                push_canonical(&mut user_data, &dir);
+                user_data.push(dir);
+            }
+        }
+
         ProtectedPaths {
             exact,
             always,
             exempt,
             subtrees,
+            user_data,
+            homes,
+            temps,
             temp_dir,
         }
     }
 
     /// Whether `path` must not be touched.
     pub fn is_protected(&self, path: &Path) -> bool {
-        if is_fs_root(path) || self.exact.iter().any(|p| same_path(path, p)) {
+        if self.exact.iter().any(|p| same_path(path, p)) {
             return true;
         }
-        if self.always.iter().any(|p| is_within(path, p)) {
-            return true;
-        }
-        if self.exempt.iter().any(|p| is_within(path, p)) {
-            return false;
-        }
-        self.subtrees.iter().any(|p| is_within(path, p))
+        self.is_protected_inside(path)
     }
 
     /// Whether `path` may not be used as a plan root or destination: like
-    /// [`ProtectedPaths::is_protected`], except that home and its ancestors are
-    /// allowed (their contents may be organized; they themselves are never touched).
+    /// [`ProtectedPaths::is_protected`], except that home itself is allowed
+    /// (its contents may be organized; home itself is never touched).
     pub fn is_protected_container(&self, path: &Path) -> bool {
+        let home = self.homes.iter().any(|h| same_path(path, h));
+        if !home && self.exact.iter().any(|p| same_path(path, p)) {
+            return true;
+        }
+        self.is_protected_inside(path)
+    }
+
+    /// The subtree rules shared by both checks.
+    fn is_protected_inside(&self, path: &Path) -> bool {
         if is_fs_root(path) || self.always.iter().any(|p| is_within(path, p)) {
+            return true;
+        }
+        let in_temp = self.temps.iter().any(|t| is_within(path, t));
+        if !in_temp && self.user_data.iter().any(|p| is_within(path, p)) {
             return true;
         }
         if self.exempt.iter().any(|p| is_within(path, p)) {
@@ -255,4 +289,29 @@ fn component_eq(a: &OsStr, b: &OsStr) -> bool {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn component_eq(a: &OsStr, b: &OsStr) -> bool {
     a == b
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_data_dirs_are_protected_except_the_temp_dir() {
+        let app = AppDirs {
+            config_dir: PathBuf::from("/home/ana/.config/dirust"),
+            data_dir: PathBuf::from("/home/ana/.local/share/dirust"),
+        };
+        let mut p = ProtectedPaths::new(Path::new("/home/ana"), &app);
+        p.user_data.push(PathBuf::from("/home/ana/Library"));
+        let temp = p.temp_dir.clone();
+        p.user_data.push(temp.clone());
+        assert!(p.is_protected(Path::new("/home/ana/Library/Prefs/x.plist")));
+        assert!(p.is_protected_container(Path::new("/home/ana/Library")));
+        assert!(!p.is_protected(Path::new("/home/ana/Downloads/x")));
+        assert!(
+            !p.is_protected(&temp.join("x")),
+            "the temp dir stays usable"
+        );
+        assert!(!p.is_protected_container(&temp.join("x")));
+    }
 }

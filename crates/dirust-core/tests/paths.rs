@@ -27,6 +27,51 @@ fn root_home_and_ancestors_are_protected() {
 
 #[cfg(unix)]
 #[test]
+fn home_ancestors_are_not_valid_roots_or_destinations_but_home_is() {
+    // Final review: spec §5.5 protects home's ancestors; only home itself
+    // may be a root or destination.
+    let p = fake("/home/ana");
+    for path in ["/", "/home"] {
+        assert!(p.is_protected_container(Path::new(path)), "{path}");
+    }
+    for path in ["/home/ana", "/home/ana/Downloads"] {
+        assert!(!p.is_protected_container(Path::new(path)), "{path}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_library_in_home_is_protected() {
+    let p = fake("/Users/ana");
+    let lib = Path::new("/Users/ana/Library/Keychains/login.keychain-db");
+    assert!(p.is_protected(lib));
+    assert!(p.is_protected_container(Path::new("/Users/ana/Library")));
+    assert!(!p.is_protected(Path::new("/Users/ana/Libraryx/a")));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_appdata_is_protected_but_temp_is_not() {
+    let home = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let app = AppDirs {
+        config_dir: home.join("cfg-test"),
+        data_dir: home.join("data-test"),
+    };
+    let p = ProtectedPaths::new(&home, &app);
+    for key in ["APPDATA", "LOCALAPPDATA"] {
+        let dir = std::path::PathBuf::from(std::env::var_os(key).unwrap());
+        assert!(
+            p.is_protected(&dir.join("Some App").join("db.sqlite")),
+            "{key}"
+        );
+    }
+    assert!(!p.is_protected(&p.temp_dir().join("x")));
+}
+
+#[cfg(unix)]
+#[test]
 fn files_inside_home_are_not_protected() {
     let p = fake("/home/ana");
     assert!(!p.is_protected(Path::new("/home/ana/Downloads/a.pdf")));
