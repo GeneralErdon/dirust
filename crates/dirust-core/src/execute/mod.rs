@@ -324,10 +324,19 @@ impl Runner<'_> {
             }
             Ok(None) => {
                 let id = self.journal.record_pending(self.op, seq, action)?;
-                match self.fs.create_dir(path) {
-                    Ok(()) => self.done(id, seq, None),
-                    Err(e) => self.failed(id, seq, &e, Step::Stop),
+                if let Err(e) = self.fs.create_dir(path) {
+                    return self.failed(id, seq, &e, Step::Stop);
                 }
+                // Make the new entry durable in its parent before anything is
+                // moved into it: a cross-device move removes the source once
+                // the file is durable, which is worthless if the folder is not.
+                if let Some(parent) = path.parent()
+                    && let Err(e) = self.fs.sync_dir(parent)
+                {
+                    let _ = self.fs.remove_empty_dir(path);
+                    return self.failed(id, seq, &e, Step::Stop);
+                }
+                self.done(id, seq, None)
             }
         }
     }
