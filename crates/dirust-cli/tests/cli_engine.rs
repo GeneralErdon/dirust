@@ -254,6 +254,26 @@ fn undo_with_yes_restores() {
 }
 
 #[test]
+fn error_after_recovery_still_reports_reconciled_actions() {
+    // Final ruling (audit #12): every envelope after the session opens says
+    // whether a crash was recovered, errors included.
+    let env = Env::new();
+    {
+        let crashed = env.plan(vec![env.mv("a.txt")]);
+        let mut j =
+            dirust_core::journal::Journal::open(&env.data_dir().join("journal.db")).unwrap();
+        let op = j.begin_operation(&crashed).unwrap();
+        j.record_pending(op, 0, &crashed.actions[0]).unwrap();
+    }
+    // The pending move never started: it resolves to failed, nothing to undo.
+    let (code, v) = json(env.cmd().args(["--json", "undo", "--yes"]));
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "nothing_to_undo", "{v}");
+    let reconciled = v["error"]["details"]["reconciled"].as_array();
+    assert!(reconciled.is_some_and(|r| r.len() == 1), "{v}");
+}
+
+#[test]
 fn undo_on_empty_history_is_nothing_to_undo() {
     let env = Env::new();
     let (code, v) = json(env.cmd().args(["--json", "undo", "--yes"]));

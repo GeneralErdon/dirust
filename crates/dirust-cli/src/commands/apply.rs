@@ -23,4 +23,5 @@ pub fn run(ctx: &Ctx, plan_path: &Path, yes: bool) -> Result<Success, CliError> 
     let engine = Engine::discover()?;
     let mut session = engine.session(ctx)?;
     approve_and_apply(ctx, &engine, &mut session, &plan, yes)
+        .map_err(|e| e.with_reconciled(session.reconciled()))
 }

@@ -7,6 +7,7 @@ use std::path::Path;
 use dirust_core::execute::ApplyError;
 use dirust_core::execute::validate::ValidationError;
 use dirust_core::journal::JournalError;
+use dirust_core::journal::reconcile::Reconciled;
 use dirust_core::pathcodec::path_to_json;
 use dirust_core::paths::PathsError;
 use dirust_core::plan::{Action, Plan, PlanError};
@@ -69,6 +70,22 @@ impl CliError {
             message: message.into(),
             details: json!({}),
         }
+    }
+
+    /// Add the actions recovered when the session opened, if any, so an
+    /// agent learns about the recovery even when the command then fails.
+    pub fn with_reconciled(mut self, reconciled: &[Reconciled]) -> CliError {
+        if reconciled.is_empty() {
+            return self;
+        }
+        let value = serde_json::to_value(reconciled).unwrap_or(Value::Null);
+        match &mut self.details {
+            Value::Object(map) => {
+                map.insert("reconciled".to_owned(), value);
+            }
+            other => *other = json!({ "reconciled": value }),
+        }
+        self
     }
 
     pub fn with_details(mut self, details: Value) -> CliError {
@@ -237,14 +254,22 @@ pub fn emit(
                     "error": { "code": err.code.as_str(), "message": err.message, "details": err.details },
                 }));
             } else {
-                eprintln!("error: {}", err.message);
+                print_stderr(&format!("error: {}\n", err.message));
                 if err.code == ErrorCode::ConfirmationRequired {
-                    eprintln!("hint: run it in a terminal to be asked, or pass --yes to approve");
+                    print_stderr(
+                        "hint: run it in a terminal to be asked, or pass --yes to approve\n",
+                    );
                 }
             }
             err.exit()
         }
     }
+}
+
+/// Write to stderr, ignoring failures (a closed pipe must not panic or
+/// change the exit code).
+pub fn print_stderr(text: &str) {
+    let _ = io::stderr().lock().write_all(text.as_bytes());
 }
 
 fn print_json(value: &Value) {

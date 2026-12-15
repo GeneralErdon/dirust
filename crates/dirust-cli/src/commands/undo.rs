@@ -5,6 +5,7 @@ use std::path::Path;
 
 use dirust_core::journal::OperationId;
 use dirust_core::pathcodec::path_to_json;
+use dirust_core::session::Session;
 use dirust_core::undo::build_undo_plan;
 use serde_json::json;
 
@@ -22,6 +23,19 @@ pub fn run(
     let engine = Engine::discover()?;
     // Even a dry run needs a reconciled journal, so it takes the session too.
     let mut session = engine.session(ctx)?;
+    plan_and_apply(ctx, &engine, &mut session, id, dry_run, plan_out, yes)
+        .map_err(|e| e.with_reconciled(session.reconciled()))
+}
+
+fn plan_and_apply(
+    ctx: &Ctx,
+    engine: &Engine,
+    session: &mut Session,
+    id: Option<i64>,
+    dry_run: bool,
+    plan_out: Option<&Path>,
+    yes: bool,
+) -> Result<Success, CliError> {
     let plan = build_undo_plan(session.journal(), id.map(OperationId))?;
 
     if let Some(out) = plan_out {
@@ -36,7 +50,11 @@ pub fn run(
             .and_then(|()| file.sync_all())
             .map_err(|e| CliError::io("cannot write plan file", out, &e))?;
         return Ok(Success {
-            data: json!({ "plan_out": path_to_json(out), "plan": plan }),
+            data: json!({
+                "plan_out": path_to_json(out),
+                "plan": plan,
+                "reconciled": session.reconciled(),
+            }),
             human: format!("undo plan written to {}\n", out.display()),
             exit: ExitStatus::Success,
         });
@@ -44,9 +62,9 @@ pub fn run(
     if dry_run {
         return Ok(Success {
             human: human_plan(&plan),
-            data: json!({ "plan": plan }),
+            data: json!({ "plan": plan, "reconciled": session.reconciled() }),
             exit: ExitStatus::Success,
         });
     }
-    approve_and_apply(ctx, &engine, &mut session, &plan, yes)
+    approve_and_apply(ctx, engine, session, &plan, yes)
 }

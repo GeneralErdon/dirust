@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::cli::Command;
 use crate::confirm::{Approval, approve};
 use crate::exit::ExitStatus;
-use crate::output::{CliError, ErrorCode, Success, describe};
+use crate::output::{CliError, ErrorCode, Success, describe, print_stderr};
 
 pub mod apply;
 pub mod history;
@@ -60,10 +60,10 @@ impl Engine {
     pub fn session(&self, ctx: &Ctx) -> Result<Session, CliError> {
         let session = Session::open(&self.dirs, &RealFs)?;
         if !ctx.json && !session.reconciled().is_empty() {
-            eprintln!(
-                "note: recovered {} action(s) interrupted by an earlier crash (see `dirust history`)",
+            print_stderr(&format!(
+                "note: recovered {} action(s) interrupted by an earlier crash (see `dirust history`)\n",
                 session.reconciled().len()
-            );
+            ));
         }
         Ok(session)
     }
