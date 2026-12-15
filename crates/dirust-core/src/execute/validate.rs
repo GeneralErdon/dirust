@@ -275,6 +275,11 @@ impl Validator<'_> {
                     break real;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    // Truly absent, or a dangling symlink whose target may
+                    // appear before the move: only the former may be walked past.
+                    if !matches!(self.fs.exists_no_follow(existing), Ok(false)) {
+                        return Err(unresolvable(path, &e));
+                    }
                     match (existing.file_name(), existing.parent()) {
                         (Some(name), Some(parent)) => {
                             tail.push(name);

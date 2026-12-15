@@ -304,6 +304,28 @@ fn symlinked_intermediate_dir_is_rejected() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_in_target_chain_is_rejected() {
+    // Final review (Important 4): a dangling link reports NotFound, but it is
+    // not "a folder that doesn't exist yet": its target may appear later.
+    let e = env();
+    let elsewhere = e.root.parent().unwrap().join("not-yet");
+    std::os::unix::fs::symlink(&elsewhere, e.dest.join("dl")).unwrap();
+    for to in ["dl/x", "dl/sub/x"] {
+        let plan = organize_plan(
+            &e.root,
+            &e.dest,
+            vec![mv(&e.root.join("a"), &e.dest.join(to))],
+        );
+        assert!(
+            matches!(check(&e, &plan), Err(ValidationError::Unresolvable { .. })),
+            "{to}: {:?}",
+            check(&e, &plan)
+        );
+    }
+}
+
 #[test]
 fn moving_into_os_temp_from_outside_is_rejected() {
     let e = env();
