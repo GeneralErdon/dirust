@@ -44,3 +44,19 @@ required-features = ["test-util"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "audit_props"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_journal"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_fs"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_plans"
+required-features = ["test-util"]
