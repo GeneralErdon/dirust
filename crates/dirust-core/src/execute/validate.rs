@@ -487,7 +487,7 @@ pub(crate) fn expected_undo_actions(
     let mut done: Vec<_> = journal
         .actions(target)?
         .into_iter()
-        .filter(|r| r.status == ActionStatus::Done && !reversed.contains(&r.action))
+        .filter(|r| r.status == ActionStatus::Done && !reversed.contains(&r.id))
         .collect();
     done.sort_by_key(|r| std::cmp::Reverse(r.seq));
     Ok(done

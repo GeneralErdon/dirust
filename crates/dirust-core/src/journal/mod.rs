@@ -601,9 +601,11 @@ impl Journal {
             .optional()?)
     }
 
-    /// Original actions of `target` already reversed by `done` actions of
-    /// earlier undo operations (`undo_of = target`). Matched by paths only.
-    pub fn reversed_actions(&self, target: OperationId) -> Result<Vec<Action>, JournalError> {
+    /// Rows of `target` already reversed by `done` actions of earlier undo
+    /// operations (`undo_of = target`). Matched by paths (stamps ignored),
+    /// one original per reversal: each reversal consumes the newest unmatched
+    /// original with the same path key, since undo runs newest first.
+    pub fn reversed_actions(&self, target: OperationId) -> Result<Vec<ActionId>, JournalError> {
         let undo_ops: Vec<i64> = {
             let mut stmt = self
                 .conn
@@ -625,13 +627,25 @@ impl Journal {
         if undone.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
+        let mut originals: Vec<ActionRecord> = self
             .actions(target)?
             .into_iter()
             .filter(|orig| orig.status == ActionStatus::Done)
-            .map(|orig| orig.action)
-            .filter(|orig| undone.iter().any(|u| inverse_key(u) == key(orig)))
-            .collect())
+            .collect();
+        originals.sort_by_key(|orig| std::cmp::Reverse(orig.seq));
+        let mut consumed = vec![false; originals.len()];
+        let mut reversed = Vec::new();
+        for u in &undone {
+            let hit = originals
+                .iter()
+                .zip(consumed.iter_mut())
+                .find(|(orig, used)| !**used && key(&orig.action) == inverse_key(u));
+            if let Some((orig, used)) = hit {
+                *used = true;
+                reversed.push(orig.id);
+            }
+        }
+        Ok(reversed)
     }
 }
 
