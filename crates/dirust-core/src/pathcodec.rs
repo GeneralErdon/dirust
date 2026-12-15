@@ -17,7 +17,7 @@ pub(crate) struct EncodedPath<'a>(pub &'a Path);
 pub(crate) struct DecodedPath(pub PathBuf);
 
 #[derive(Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 enum Repr<'a> {
     Text(std::borrow::Cow<'a, str>),
     Unix { unix_bytes: String },
