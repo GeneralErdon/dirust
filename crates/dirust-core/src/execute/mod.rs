@@ -233,6 +233,18 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
     })
 }
 
+/// Set `undone_by` on every operation that is fully reversed but unmarked,
+/// e.g. because the undo crashed or its last journal write failed. Runs when
+/// a session opens, right after reconcile.
+pub(crate) fn mark_fully_undone(journal: &mut Journal) -> Result<(), JournalError> {
+    for (target, undo) in journal.unmarked_undo_targets()? {
+        if expected_undo_actions(journal, target)?.is_empty() {
+            journal.set_undone_by(target, undo)?;
+        }
+    }
+    Ok(())
+}
+
 #[derive(PartialEq, Eq)]
 enum Step {
     Continue,

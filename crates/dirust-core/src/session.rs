@@ -34,7 +34,8 @@ impl Session {
     }
 
     /// Open with explicit paths: take the lock, open the journal, then
-    /// reconcile pending actions left by a crash.
+    /// reconcile pending actions left by a crash and mark operations that
+    /// were fully reversed by it.
     pub fn open_at(
         lock_path: &Path,
         journal_path: &Path,
@@ -51,6 +52,7 @@ impl Session {
         };
         let mut journal = Journal::open(journal_path)?;
         let reconciled = reconcile(&mut journal, fs)?;
+        crate::execute::mark_fully_undone(&mut journal)?;
         Ok(Session {
             journal,
             reconciled,

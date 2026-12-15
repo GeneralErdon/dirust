@@ -556,6 +556,24 @@ impl Journal {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Operations not marked `undone_by` that have finished undo operations,
+    /// each with its newest such undo: candidates for `undone_by` repair.
+    pub fn unmarked_undo_targets(&self) -> Result<Vec<(OperationId, OperationId)>, JournalError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, MAX(u.id) FROM operations t JOIN operations u \
+             ON u.undo_of = t.id AND u.kind = ?1 AND u.status != ?2 \
+             WHERE t.undone_by IS NULL GROUP BY t.id ORDER BY t.id",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                OperationKind::Undo.as_str(),
+                OperationStatus::Running.as_str()
+            ],
+            |r| Ok((OperationId(r.get(0)?), OperationId(r.get(1)?))),
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Fix a `pending` action found after a crash.
     pub fn resolve_pending(
         &mut self,
