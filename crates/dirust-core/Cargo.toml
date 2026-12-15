@@ -1,0 +1,62 @@
+[package]
+name = "dirust-core"
+description = "Engine for dirust: plans, validation, journaled apply and undo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+test-util = []
+
+[dependencies]
+rusqlite.workspace = true
+blake3.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+blake3.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "fs_mover"
+required-features = ["test-util"]
+
+[[test]]
+name = "execute"
+required-features = ["test-util"]
+
+[lints]
+workspace = true
+
+[[test]]
+name = "audit_props"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_journal"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_fs"
+required-features = ["test-util"]
+
+[[test]]
+name = "audit_plans"
+required-features = ["test-util"]

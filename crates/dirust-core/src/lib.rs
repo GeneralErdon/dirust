@@ -1,0 +1,16 @@
+//! `dirust-core`: the engine behind `dirust`.
+//!
+//! This crate never prints, prompts, reads stdin or exits the process. It takes
+//! plain structs and returns typed, serializable results so any interface (CLI,
+//! Tauri) can render them.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod execute;
+pub mod fsops;
+pub mod journal;
+pub mod pathcodec;
+pub mod paths;
+pub mod plan;
+pub mod progress;
+pub mod session;
+pub mod undo;

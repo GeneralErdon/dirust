@@ -1,0 +1,50 @@
+[workspace]
+resolver = "3"
+members = ["crates/dirust-core", "crates/dirust-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/GeneralErdon/dirust"
+authors = ["GeneralErdon"]
+
+[workspace.dependencies]
+dirust-core = { path = "crates/dirust-core", version = "0.1.0" }
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+ctrlc = "3.5.4"
+directories = "6.0.0"
+libc = "0.2"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["fs"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+windows-sys = { version = "0.101.0", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+# dev
+assert_cmd = "2.2.2"
+assert_fs = "1.1.4"
+predicates = "3.1.4"
+proptest = "1.12.0"
+tempfile = "3.27.0"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+redundant_clone = "warn"
+implicit_clone = "warn"
+needless_pass_by_value = "warn"
+clone_on_ref_ptr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
