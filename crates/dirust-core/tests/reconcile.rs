@@ -62,6 +62,18 @@ fn status_of(c: &Crash) -> (ActionStatus, Option<String>) {
 }
 
 #[test]
+fn temp_named_file_that_is_not_a_prefix_of_the_source_is_kept() {
+    // Final ruling (audit #1): the name alone does not prove we created it.
+    let mut c = crash_with_pending_move();
+    let squatter = c.to.parent().unwrap().join(temp_name_for(c.op.0, 0));
+    fs::write(&squatter, b"user data").unwrap();
+    let fixed = reconcile(&mut c.journal, &RealFs).unwrap();
+    assert_eq!(fixed[0].resolved_to, ActionStatus::Failed);
+    assert_eq!(fs::read(&squatter).unwrap(), b"user data");
+    assert!(c.from.exists());
+}
+
+#[test]
 fn pending_move_completed_on_disk_becomes_done() {
     let mut c = crash_with_pending_move();
     fs::rename(&c.from, &c.to).unwrap();
@@ -79,7 +91,8 @@ fn pending_move_not_started_becomes_failed_and_temp_is_removed() {
     let parent = c.to.parent().unwrap().to_path_buf();
     let ours = parent.join(temp_name_for(c.op.0, 0));
     let unrelated = parent.join(".dirust-tmp-9-9");
-    fs::write(&ours, b"half a copy").unwrap();
+    // A crashed copy is a prefix of the source ("content").
+    fs::write(&ours, b"cont").unwrap();
     fs::write(&unrelated, b"not ours").unwrap();
     let fixed = reconcile(&mut c.journal, &RealFs).unwrap();
     assert_eq!(fixed[0].resolved_to, ActionStatus::Failed);

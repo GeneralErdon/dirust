@@ -357,6 +357,9 @@ impl FileSystem for PeekFs<'_> {
     fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash> {
         self.inner.hash_file(path)
     }
+    fn is_prefix_of(&self, part: &Path, full: &Path) -> io::Result<bool> {
+        self.inner.is_prefix_of(part, full)
+    }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.peek("remove_file", path);
         self.inner.remove_file(path)

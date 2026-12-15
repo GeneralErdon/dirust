@@ -18,7 +18,7 @@ pub enum FsOp {
     Rename,
     /// `copy_preserving`.
     Copy,
-    /// `hash_file`.
+    /// `hash_file` and `is_prefix_of`.
     Hash,
     /// `remove_file`.
     RemoveFile,
@@ -175,6 +175,11 @@ impl<F: FileSystem> FileSystem for FaultyFs<F> {
     fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash> {
         self.check(FsOp::Hash, &[path])?;
         self.inner.hash_file(path)
+    }
+
+    fn is_prefix_of(&self, part: &Path, full: &Path) -> io::Result<bool> {
+        self.check(FsOp::Hash, &[part, full])?;
+        self.inner.is_prefix_of(part, full)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

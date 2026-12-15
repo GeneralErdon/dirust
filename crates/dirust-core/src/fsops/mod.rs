@@ -45,6 +45,8 @@ pub trait FileSystem: Send + Sync {
     fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Full BLAKE3 hash of the file's content.
     fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash>;
+    /// Whether the bytes of `part` are a prefix of (or equal to) the bytes of `full`.
+    fn is_prefix_of(&self, part: &Path, full: &Path) -> io::Result<bool>;
     /// Remove a file (or symlink).
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// rmdir: fails if not empty.

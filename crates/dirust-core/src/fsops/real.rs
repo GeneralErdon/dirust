@@ -1,7 +1,7 @@
 //! The real filesystem.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 
 use super::{EntryKind, FileSystem, noreplace};
@@ -65,6 +65,24 @@ impl FileSystem for RealFs {
         let mut hasher = blake3::Hasher::new();
         hasher.update_reader(fs::File::open(path)?)?;
         Ok(hasher.finalize())
+    }
+
+    fn is_prefix_of(&self, part: &Path, full: &Path) -> io::Result<bool> {
+        let mut part = io::BufReader::new(fs::File::open(part)?);
+        let mut full = io::BufReader::new(fs::File::open(full)?);
+        let mut theirs = Vec::new();
+        loop {
+            let chunk = part.fill_buf()?;
+            if chunk.is_empty() {
+                return Ok(true);
+            }
+            let n = chunk.len();
+            theirs.resize(n, 0);
+            if full.read_exact(&mut theirs).is_err() || theirs != chunk {
+                return Ok(false);
+            }
+            part.consume(n);
+        }
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

@@ -195,3 +195,27 @@ fn canonicalize_returns_plain_absolute_paths() {
         canonical.display()
     );
 }
+
+#[test]
+fn is_prefix_of_compares_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    let full = d.path().join("full");
+    let big: String = "0123456789".repeat(2000); // spans several buffer fills
+    write(&full, &big);
+    let cases = [
+        ("", true),
+        ("0123", true),
+        (big.as_str(), true),
+        ("0124", false),
+        (&*format!("{big}x"), false),
+    ];
+    for (i, (content, expected)) in cases.iter().enumerate() {
+        let part = d.path().join(format!("part{i}"));
+        write(&part, content);
+        assert_eq!(
+            RealFs.is_prefix_of(&part, &full).unwrap(),
+            *expected,
+            "case {i}"
+        );
+    }
+}

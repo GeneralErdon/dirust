@@ -36,6 +36,22 @@ fn matches_stamp(now: FileStamp, planned: FileStamp) -> bool {
         && now.mtime_ns.abs_diff(planned.mtime_ns) <= MTIME_TOLERANCE_NS.unsigned_abs()
 }
 
+/// Remove a crashed cross-device copy, but only when its bytes are a prefix
+/// of the source that still exists: a name alone does not prove we created
+/// the file, and deleting a prefix of a present file loses no data. Anything
+/// else is left in place (clutter, never data loss).
+fn remove_leftover_copy(fs: &dyn FileSystem, from: &Path, tmp: &Path) {
+    let Ok((EntryKind::File, tmp_stamp)) = fs.entry(tmp) else {
+        return;
+    };
+    let Ok((EntryKind::File, from_stamp)) = fs.entry(from) else {
+        return;
+    };
+    if tmp_stamp.size <= from_stamp.size && fs.is_prefix_of(tmp, from).unwrap_or(false) {
+        let _ = fs.remove_file(tmp);
+    }
+}
+
 fn resolve(
     fs: &dyn FileSystem,
     row: &ActionRecord,
@@ -44,10 +60,11 @@ fn resolve(
         Action::Move { from, to, stamp } => {
             let from_present = present(fs, from);
             if from_present && let Some(parent) = to.parent() {
-                let tmp = parent.join(temp_name_for(row.operation.0, row.seq));
-                if fs.exists_no_follow(&tmp).unwrap_or(false) {
-                    let _ = fs.remove_file(&tmp);
-                }
+                remove_leftover_copy(
+                    fs,
+                    from,
+                    &parent.join(temp_name_for(row.operation.0, row.seq)),
+                );
             }
             let target = fs.entry(to);
             match (from_present, target) {
