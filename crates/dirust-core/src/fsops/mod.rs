@@ -42,6 +42,7 @@ pub trait FileSystem: Send + Sync {
     /// Atomic, never replaces: `AlreadyExists` if `to` exists, `CrossesDevices` across filesystems.
     fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Creates `to` with create_new, copies bytes, permissions and mtime, fsyncs.
+    /// On failure, leaves nothing behind that it created.
     fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Full BLAKE3 hash of the file's content.
     fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash>;

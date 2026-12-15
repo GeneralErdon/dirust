@@ -160,3 +160,25 @@ fn unsupported_rename_is_an_io_error_and_keeps_source() {
     assert!(t.from.exists());
     assert!(!t.to.exists());
 }
+
+#[test]
+fn copy_failure_never_removes_a_file_it_did_not_create() {
+    // Final review (Important 1): copy_preserving can fail before creating
+    // the temp file; an existing file with that name is not ours.
+    let t = tree();
+    let squatter = t.to.parent().unwrap().join(tmp_name());
+    fs::write(&squatter, b"someone else's").unwrap();
+    let faulty = FaultyFs::new(RealFs);
+    faulty.inject(Fault::RenameCrossesDevices {
+        from: t.from.clone(),
+    });
+    faulty.inject(Fault::FailOp {
+        op: FsOp::Copy,
+        path: t.from.clone(),
+        kind: ErrorKind::PermissionDenied,
+    });
+    let err = move_file(&faulty, &t.from, &t.to, &tmp_name()).unwrap_err();
+    assert!(matches!(err, MoveError::Io(_)), "{err:?}");
+    assert_eq!(fs::read(&squatter).unwrap(), b"someone else's");
+    assert!(t.from.exists());
+}

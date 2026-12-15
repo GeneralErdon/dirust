@@ -62,13 +62,9 @@ fn copy_across(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent"))?;
     let tmp = parent.join(temp_name);
 
-    if let Err(e) = fs.copy_preserving(from, &tmp) {
-        // AlreadyExists means the temp name belongs to a previous run: not ours to remove.
-        if e.kind() != io::ErrorKind::AlreadyExists {
-            let _ = fs.remove_file(&tmp);
-        }
-        return Err(MoveError::Io(e));
-    }
+    // copy_preserving removes its own partial copy on failure, and may fail
+    // before creating anything: whatever is at `tmp` now is not ours.
+    fs.copy_preserving(from, &tmp)?;
 
     let verified = match (fs.hash_file(from), fs.hash_file(&tmp)) {
         (Ok(a), Ok(b)) => a == b,
