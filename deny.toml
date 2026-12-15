@@ -17,6 +17,8 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
+    # option-ext (via directories): file-level copyleft, used unmodified.
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 
