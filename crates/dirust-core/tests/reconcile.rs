@@ -219,3 +219,30 @@ fn session_open_reconciles() {
     );
     assert!(from.exists());
 }
+
+#[test]
+fn crashed_rename_of_a_verified_copy_is_finished_from_the_temp_file() {
+    // Final review (Important 2): if the temp -> to rename was lost but the
+    // source removal on the other disk survived, the temp file is the only
+    // copy. Reconcile must put it in place, not report the file as missing.
+    let mut c = crash_with_pending_move();
+    let tmp = c.to.parent().unwrap().join(temp_name_for(c.op.0, 0));
+    RealFs.copy_preserving(&c.from, &tmp).unwrap();
+    fs::remove_file(&c.from).unwrap();
+    let fixed = reconcile(&mut c.journal, &RealFs).unwrap();
+    assert_eq!(fixed[0].resolved_to, ActionStatus::Done, "{fixed:?}");
+    assert_eq!(fs::read(&c.to).unwrap(), b"content");
+    assert!(!tmp.exists());
+}
+
+#[test]
+fn temp_file_that_does_not_match_the_plan_is_kept_when_both_are_missing() {
+    let mut c = crash_with_pending_move();
+    let tmp = c.to.parent().unwrap().join(temp_name_for(c.op.0, 0));
+    fs::write(&tmp, b"something else entirely").unwrap();
+    fs::remove_file(&c.from).unwrap();
+    let fixed = reconcile(&mut c.journal, &RealFs).unwrap();
+    assert_eq!(fixed[0].resolved_to, ActionStatus::Failed);
+    assert_eq!(fs::read(&tmp).unwrap(), b"something else entirely");
+    assert!(!c.to.exists());
+}

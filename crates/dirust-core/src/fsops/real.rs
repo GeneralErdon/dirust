@@ -98,7 +98,22 @@ impl FileSystem for RealFs {
         fs::File::open(path)?.sync_all()
     }
 
-    #[cfg(not(unix))]
+    /// MOVEFILE_WRITE_THROUGH only flushes moves done as copy+delete, not a
+    /// rename within a volume, so flush the directory itself: a directory
+    /// handle needs FILE_FLAG_BACKUP_SEMANTICS, and write access for
+    /// FlushFileBuffers (what `sync_all` calls).
+    #[cfg(windows)]
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::File::options()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+            .sync_all()
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn sync_dir(&self, _path: &Path) -> io::Result<()> {
         Ok(())
     }

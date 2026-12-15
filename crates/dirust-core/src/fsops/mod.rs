@@ -52,7 +52,8 @@ pub trait FileSystem: Send + Sync {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// rmdir: fails if not empty.
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
-    /// Durably persist directory entries (Unix: open dir + sync_all; Windows: no-op, see WRITE_THROUGH).
+    /// Durably persist directory entries (open the dir and flush it; on Windows
+    /// with FILE_FLAG_BACKUP_SEMANTICS + FlushFileBuffers).
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     /// Resolve symlinks into an absolute path (plain form, no `\\?\` on Windows disks).
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;

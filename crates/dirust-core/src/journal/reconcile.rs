@@ -52,6 +52,26 @@ fn remove_leftover_copy(fs: &dyn FileSystem, from: &Path, tmp: &Path) {
     }
 }
 
+/// Source and destination are both gone: if the verified copy survived under
+/// its temp name (the rename into place was lost in a crash, the source
+/// removal was not), move it into place. The copy kept the source's size and
+/// mtime, so a matching stamp identifies it; renaming never loses data.
+fn finish_from_temp(
+    fs: &dyn FileSystem,
+    tmp: &Path,
+    to: &Path,
+    planned: FileStamp,
+) -> Option<FileStamp> {
+    match fs.entry(tmp) {
+        Ok((EntryKind::File, now)) if matches_stamp(now, planned) => {
+            fs.rename_noreplace(tmp, to).ok()?;
+            let _ = fs.sync_dir(to.parent()?);
+            Some(now)
+        }
+        _ => None,
+    }
+}
+
 fn resolve(
     fs: &dyn FileSystem,
     row: &ActionRecord,
@@ -59,12 +79,11 @@ fn resolve(
     match &row.action {
         Action::Move { from, to, stamp } => {
             let from_present = present(fs, from);
-            if from_present && let Some(parent) = to.parent() {
-                remove_leftover_copy(
-                    fs,
-                    from,
-                    &parent.join(temp_name_for(row.operation.0, row.seq)),
-                );
+            let tmp = to
+                .parent()
+                .map(|parent| parent.join(temp_name_for(row.operation.0, row.seq)));
+            if from_present && let Some(tmp) = &tmp {
+                remove_leftover_copy(fs, from, tmp);
             }
             let target = fs.entry(to);
             match (from_present, target) {
@@ -73,7 +92,10 @@ fn resolve(
                 }
                 (false, Ok(_)) => (ActionStatus::Failed, None, "to_mismatch"),
                 (false, Err(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    (ActionStatus::Failed, None, "both_missing")
+                    match tmp.and_then(|tmp| finish_from_temp(fs, &tmp, to, *stamp)) {
+                        Some(now) => (ActionStatus::Done, Some(now), "move_completed_from_temp"),
+                        None => (ActionStatus::Failed, None, "both_missing"),
+                    }
                 }
                 (false, Err(_)) => (ActionStatus::Failed, None, "to_mismatch"),
                 (true, Err(e)) if e.kind() == io::ErrorKind::NotFound => {
