@@ -138,8 +138,49 @@ pub enum JournalError {
 #[derive(Debug)]
 pub struct Journal {
     conn: Connection,
+    /// The database file as opened, to detect it being removed or replaced.
+    identity: Option<FileIdentity>,
     #[cfg(feature = "test-util")]
     write_budget: Option<usize>,
+}
+
+/// Which file a path pointed to when the journal was opened.
+#[derive(Debug)]
+struct FileIdentity {
+    path: PathBuf,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+impl FileIdentity {
+    #[cfg(unix)]
+    fn of(path: &Path) -> std::io::Result<FileIdentity> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path)?;
+        Ok(FileIdentity {
+            path: path.to_path_buf(),
+            dev_ino: (meta.dev(), meta.ino()),
+        })
+    }
+
+    /// Off Unix, an open SQLite file cannot be deleted; only presence is checked.
+    #[cfg(not(unix))]
+    fn of(path: &Path) -> std::io::Result<FileIdentity> {
+        std::fs::metadata(path)?;
+        Ok(FileIdentity {
+            path: path.to_path_buf(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn still_same(&self) -> bool {
+        FileIdentity::of(&self.path).is_ok_and(|now| now.dev_ino == self.dev_ino)
+    }
+
+    #[cfg(not(unix))]
+    fn still_same(&self) -> bool {
+        FileIdentity::of(&self.path).is_ok()
+    }
 }
 
 fn unavailable_on_open(err: JournalError) -> JournalError {
@@ -277,11 +318,15 @@ impl Journal {
                 JournalError::Unavailable(format!("cannot create {}: {e}", parent.display()))
             })?;
         }
-        Journal::setup(
+        let mut journal = Journal::setup(
             Connection::open(path)
                 .map_err(JournalError::from)
                 .map_err(unavailable_on_open)?,
-        )
+        )?;
+        journal.identity = Some(FileIdentity::of(path).map_err(|e| {
+            JournalError::Unavailable(format!("cannot stat {}: {e}", path.display()))
+        })?);
+        Ok(journal)
     }
 
     /// In-memory journal for tests and dry runs.
@@ -300,6 +345,7 @@ impl Journal {
         configure(&mut conn).map_err(unavailable_on_open)?;
         Ok(Journal {
             conn,
+            identity: None,
             #[cfg(feature = "test-util")]
             write_budget: None,
         })
@@ -342,6 +388,7 @@ impl Journal {
         }
         Ok(Some(Journal {
             conn,
+            identity: None,
             #[cfg(feature = "test-util")]
             write_budget: None,
         }))
@@ -382,6 +429,14 @@ impl Journal {
     /// Record a new operation as `running`.
     pub fn begin_operation(&mut self, plan: &Plan) -> Result<OperationId, JournalError> {
         self.before_write()?;
+        if let Some(identity) = &self.identity
+            && !identity.still_same()
+        {
+            return Err(JournalError::Unavailable(format!(
+                "the journal {} was removed or replaced while dirust was running",
+                identity.path.display()
+            )));
+        }
         let roots: Vec<EncodedPath<'_>> = plan.roots.iter().map(|p| EncodedPath(p)).collect();
         let roots_json = serde_json::to_string(&roots)?;
         let dest_json = plan
