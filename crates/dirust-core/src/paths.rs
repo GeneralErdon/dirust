@@ -129,7 +129,7 @@ impl ProtectedPaths {
         }
 
         let raw_temp = std::env::temp_dir();
-        let temp_dir = std::fs::canonicalize(&raw_temp).unwrap_or_else(|_| raw_temp.clone());
+        let temp_dir = canonical(&raw_temp).unwrap_or_else(|_| raw_temp.clone());
 
         let temps = vec![raw_temp, temp_dir.clone()];
         let mut exempt = homes.clone();
@@ -226,8 +226,15 @@ impl ProtectedPaths {
     }
 }
 
+/// Canonical form as validation sees it (no `\\?\` prefix on Windows disks),
+/// so protected paths compare equal to resolved plan paths.
+fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    use crate::fsops::{FileSystem, RealFs};
+    RealFs.canonicalize(path)
+}
+
 fn push_canonical(into: &mut Vec<PathBuf>, path: &Path) {
-    if let Ok(canonical) = std::fs::canonicalize(path)
+    if let Ok(canonical) = canonical(path)
         && !same_path(&canonical, path)
     {
         into.push(canonical);
