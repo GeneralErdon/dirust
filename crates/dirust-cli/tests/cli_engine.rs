@@ -273,6 +273,16 @@ fn error_after_recovery_still_reports_reconciled_actions() {
     assert!(reconciled.is_some_and(|r| r.len() == 1), "{v}");
 }
 
+/// An endless or huge "plan" must be refused, not read until memory runs out.
+#[cfg(unix)]
+#[test]
+fn endless_plan_input_is_refused() {
+    let env = Env::new();
+    let (code, v) = json(env.cmd().args(["--json", "apply", "/dev/zero", "--yes"]));
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "invalid_plan", "{v}");
+}
+
 #[test]
 fn undo_on_empty_history_is_nothing_to_undo() {
     let env = Env::new();
