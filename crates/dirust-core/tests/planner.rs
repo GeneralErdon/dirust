@@ -1,0 +1,526 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use common::old_file;
+use dirust_core::classify::Category;
+use dirust_core::execute::validate::validate;
+use dirust_core::fsops::{FileSystem, RealFs};
+use dirust_core::journal::Journal;
+use dirust_core::names::FolderLanguage;
+use dirust_core::organize::date::DateSource;
+use dirust_core::organize::report::{PlanReport, SkipReason};
+use dirust_core::organize::scan::ScannedFile;
+use dirust_core::organize::{OrganizeError, OrganizeRequest, organize_plan_with};
+use dirust_core::paths::{AppDirs, ProtectedPaths};
+use dirust_core::plan::{Action, OperationKind, Plan};
+use dirust_core::template::parse_template;
+use dirust_core::template::store::TemplateStore;
+use jiff::civil::{Date, date};
+
+pub struct T {
+    _dir: tempfile::TempDir,
+    pub base: PathBuf,
+    pub src: PathBuf,
+}
+
+fn world() -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let base = RealFs.canonicalize(dir.path()).unwrap();
+    let src = base.join("src");
+    fs::create_dir(&src).unwrap();
+    T {
+        _dir: dir,
+        base,
+        src,
+    }
+}
+
+fn protected(base: &Path) -> ProtectedPaths {
+    ProtectedPaths::new(
+        &base.join("home"),
+        &AppDirs {
+            config_dir: base.join("cfg"),
+            data_dir: base.join("data"),
+        },
+    )
+}
+
+fn req(t: &T, dest: &Path, template: &str, lang: FolderLanguage) -> OrganizeRequest {
+    let store = TemplateStore::new(t.base.join("no-user-templates"));
+    OrganizeRequest {
+        source: t.src.clone(),
+        dest: dest.to_path_buf(),
+        template: store.load(template).unwrap(),
+        template_label: template.to_owned(),
+        vars: BTreeMap::new(),
+        recursive: false,
+        include_hidden: false,
+        exclude: vec![],
+        min_age: Duration::from_secs(60),
+        lang,
+        protected: protected(&t.base),
+    }
+}
+
+fn fixed(_: &ScannedFile, _: Category) -> Option<(Date, DateSource)> {
+    Some((date(2024, 3, 5), DateSource::Modified))
+}
+
+fn plan(r: &OrganizeRequest) -> (Plan, PlanReport) {
+    organize_plan_with(r, &RealFs, SystemTime::now(), &fixed).unwrap()
+}
+
+fn moves(t: &T, p: &Plan) -> Vec<(String, String)> {
+    p.actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Move { from, to, .. } => Some((rel(t, from), rel(t, to))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn creates(t: &T, p: &Plan) -> Vec<String> {
+    p.actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::CreateDir { path } => Some(rel(t, path)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rel(t: &T, p: &Path) -> String {
+    p.strip_prefix(&t.src)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn skips(t: &T, r: &PlanReport) -> Vec<(String, SkipReason)> {
+    r.skipped
+        .iter()
+        .map(|s| (rel(t, &s.path), s.reason))
+        .collect()
+}
+
+fn mv(a: &str, b: &str) -> (String, String) {
+    (a.to_owned(), b.to_owned())
+}
+
+#[test]
+fn by_type_plans_moves_and_dirs() {
+    let t = world();
+    old_file(&t.src.join("a.jpg"), b"a");
+    old_file(&t.src.join("b.pdf"), b"b");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert_eq!(p.kind, OperationKind::Organize);
+    assert_eq!(p.roots, std::slice::from_ref(&t.src));
+    assert_eq!(p.dest.as_deref(), Some(t.src.as_path()));
+    let kinds: Vec<_> = p
+        .actions
+        .iter()
+        .map(|a| match a {
+            Action::CreateDir { path } => format!("mkdir {}", rel(&t, path)),
+            Action::Move { from, to, .. } => format!("mv {} {}", rel(&t, from), rel(&t, to)),
+            _ => "other".to_owned(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "mkdir Images",
+            "mkdir Documents",
+            "mv a.jpg Images/a.jpg",
+            "mv b.pdf Documents/b.pdf"
+        ]
+    );
+    let folders: Vec<_> = report
+        .folders
+        .iter()
+        .map(|f| (f.path.to_string_lossy().into_owned(), f.files, f.new))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            ("Documents".to_owned(), 1, true),
+            ("Images".to_owned(), 1, true)
+        ]
+    );
+    assert_eq!(report.template, "by-type");
+    assert_eq!(report.already_placed, 0);
+    assert_eq!(report.folders[0].examples, ["b.pdf"]);
+}
+
+#[test]
+fn already_placed_files_are_untouched() {
+    let t = world();
+    old_file(&t.src.join("Images/x.jpg"), b"x");
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.recursive = true;
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert_eq!(report.already_placed, 1);
+}
+
+#[test]
+fn date_folder_of_any_value_counts_as_placed() {
+    let t = world();
+    old_file(&t.src.join("2019/11-November/x.jpg"), b"x");
+    let mut r = req(&t, &t.src, "by-date", FolderLanguage::En);
+    r.recursive = true;
+    let calls = AtomicUsize::new(0);
+    let counting = |_: &ScannedFile, _: Category| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Some((date(2024, 3, 5), DateSource::Modified))
+    };
+    let (p, report) = organize_plan_with(&r, &RealFs, SystemTime::now(), &counting).unwrap();
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert_eq!(report.already_placed, 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn existing_folder_spelling_is_reused() {
+    let t = world();
+    fs::create_dir(t.src.join("images")).unwrap();
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("a.jpg", "images/a.jpg")]);
+    assert!(creates(&t, &p).is_empty());
+}
+
+#[test]
+fn file_blocking_a_folder_is_reported() {
+    let t = world();
+    old_file(&t.src.join("Images"), b"i");
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(skips(&t, &report).contains(&("a.jpg".to_owned(), SkipReason::TargetDirBlocked)));
+    assert_eq!(moves(&t, &p), [mv("Images", "Other/Images")]);
+    assert_eq!(creates(&t, &p), ["Other"]);
+}
+
+#[test]
+fn identical_file_at_destination_stays() {
+    let t = world();
+    old_file(&t.src.join("Images/a.jpg"), b"same");
+    old_file(&t.src.join("a.jpg"), b"same");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert!(skips(&t, &report).contains(&("a.jpg".to_owned(), SkipReason::DuplicateAtDestination)));
+}
+
+#[test]
+fn identical_to_a_suffixed_sibling_stays() {
+    let t = world();
+    old_file(&t.src.join("Images/a.jpg"), b"X1");
+    old_file(&t.src.join("Images/a (1).jpg"), b"Y2");
+    old_file(&t.src.join("a.jpg"), b"Y2");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert!(skips(&t, &report).contains(&("a.jpg".to_owned(), SkipReason::DuplicateAtDestination)));
+}
+
+#[test]
+fn different_content_gets_first_free_suffix() {
+    let t = world();
+    old_file(&t.src.join("Images/a.jpg"), b"one");
+    old_file(&t.src.join("Images/a (1).jpg"), b"two");
+    old_file(&t.src.join("a.jpg"), b"three");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("a.jpg", "Images/a (2).jpg")]);
+    assert_eq!(report.renamed.len(), 1);
+    assert_eq!(rel(&t, &report.renamed[0].to), "Images/a (2).jpg");
+}
+
+#[test]
+fn two_sources_same_name_get_suffix_in_sorted_order() {
+    for (x, y) in [
+        (&b"AAAA"[..], &b"BBBBBB"[..]),
+        (&b"BBBBBB"[..], &b"AAAA"[..]),
+    ] {
+        let t = world();
+        old_file(&t.src.join("x/r.pdf"), x);
+        old_file(&t.src.join("y/r.pdf"), y);
+        let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+        r.recursive = true;
+        let (p, report) = plan(&r);
+        assert_eq!(
+            moves(&t, &p),
+            [
+                mv("x/r.pdf", "Documents/r.pdf"),
+                mv("y/r.pdf", "Documents/r (1).pdf")
+            ]
+        );
+        assert_eq!(report.renamed.len(), 1);
+    }
+}
+
+#[test]
+fn identical_sources_dedupe_in_plan() {
+    let t = world();
+    old_file(&t.src.join("x/r.pdf"), b"same");
+    old_file(&t.src.join("y/r.pdf"), b"same");
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.recursive = true;
+    let (p, report) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("x/r.pdf", "Documents/r.pdf")]);
+    assert!(skips(&t, &report).contains(&("y/r.pdf".to_owned(), SkipReason::DuplicateInSource)));
+}
+
+#[test]
+fn case_only_collision_gets_suffix() {
+    let t = world();
+    old_file(&t.src.join("Documents/Report.pdf"), b"A");
+    old_file(&t.src.join("report.pdf"), b"BB");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, _) = plan(&r);
+    assert_eq!(
+        moves(&t, &p),
+        [mv("report.pdf", "Documents/report (1).pdf")]
+    );
+}
+
+#[test]
+fn no_rule_and_extension_counts() {
+    let t = world();
+    for name in ["a.txt", "b.txt", "c"] {
+        old_file(&t.src.join(name), b"x");
+    }
+    let r = req(&t, &t.src, "photos", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [
+            ("a.txt".to_owned(), SkipReason::NoRule),
+            ("b.txt".to_owned(), SkipReason::NoRule),
+            ("c".to_owned(), SkipReason::NoRule)
+        ]
+    );
+    assert_eq!(
+        report.no_rule_extensions,
+        BTreeMap::from([("txt".to_owned(), 2), (String::new(), 1)])
+    );
+}
+
+#[test]
+fn fallback_path_is_special() {
+    let t = world();
+    old_file(&t.src.join("a.txt"), b"x");
+    let mut r = req(&t, &t.src, "photos", FolderLanguage::En);
+    r.template = parse_template(
+        "name = \"f\"\n[[rules]]\nmatch = { category = \"image\" }\npath = \"pics\"\n[fallback]\npath = \"misc\"\n",
+    )
+    .unwrap()
+    .0;
+    let (p, report) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("a.txt", "misc/a.txt")]);
+    assert!(report.folders[0].special);
+}
+
+#[test]
+fn missing_dest_errors() {
+    let t = world();
+    let r = req(&t, &t.base.join("nope"), "by-type", FolderLanguage::En);
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::DestNotFound(_))
+    ));
+    old_file(&t.base.join("file"), b"x");
+    let r = req(&t, &t.base.join("file"), "by-type", FolderLanguage::En);
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::DestNotFound(_))
+    ));
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.source = t.base.join("missing");
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::SourceNotFound(_))
+    ));
+    r.source = t.base.join("file");
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::SourceNotADirectory(_))
+    ));
+}
+
+#[test]
+fn project_root_is_refused() {
+    let t = world();
+    old_file(&t.src.join("package.json"), b"{}");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::RootIsProject { marker }) if marker == "package.json"
+    ));
+}
+
+#[test]
+fn invalid_exclude_is_reported() {
+    let t = world();
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.exclude = vec!["[a".to_owned()];
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::InvalidExclude { glob, .. }) if glob == "[a"
+    ));
+}
+
+#[test]
+fn no_date_is_a_skip() {
+    let t = world();
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &t.src, "by-date", FolderLanguage::En);
+    let none = |_: &ScannedFile, _: Category| None;
+    let (p, report) = organize_plan_with(&r, &RealFs, SystemTime::now(), &none).unwrap();
+    assert!(p.actions.is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("a.jpg".to_owned(), SkipReason::NoDate)]
+    );
+}
+
+#[test]
+fn date_sources_are_counted() {
+    let t = world();
+    old_file(&t.src.join("a.jpg"), b"a");
+    old_file(&t.src.join("b.jpg"), b"b");
+    let r = req(&t, &t.src, "by-date", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert_eq!(
+        moves(&t, &p),
+        [
+            mv("a.jpg", "2024/03-March/a.jpg"),
+            mv("b.jpg", "2024/03-March/b.jpg")
+        ]
+    );
+    assert_eq!(creates(&t, &p), ["2024", "2024/03-March"]);
+    assert_eq!(
+        report.date_sources,
+        BTreeMap::from([(DateSource::Modified, 2)])
+    );
+}
+
+#[test]
+fn long_name_needing_suffix_is_too_long() {
+    let t = world();
+    let name = format!("{}.pdf", "x".repeat(249));
+    assert_eq!(name.len(), 253);
+    old_file(&t.src.join("Documents").join(&name), b"A");
+    old_file(&t.src.join(&name), b"BB");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert!(skips(&t, &report).contains(&(name, SkipReason::PathTooLong)));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_candidate_is_never_hashed() {
+    let t = world();
+    let fifo = t.base.join("fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !made {
+        return;
+    }
+    fs::create_dir(t.src.join("Images")).unwrap();
+    std::os::unix::fs::symlink(&fifo, t.src.join("Images/a.jpg")).unwrap();
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = plan(&r);
+        let _ = tx.send(result);
+    });
+    let (p, _) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("planner hung");
+    assert_eq!(moves(&t, &p), [mv("a.jpg", "Images/a (1).jpg")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_folder_level_blocks() {
+    let t = world();
+    let outside = t.base.join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, t.src.join("Images")).unwrap();
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(moves(&t, &p).is_empty());
+    assert!(skips(&t, &report).contains(&("a.jpg".to_owned(), SkipReason::TargetDirBlocked)));
+}
+
+#[test]
+fn duplicate_of_a_later_sibling_is_found() {
+    let t = world();
+    old_file(&t.src.join("Images/a.jpg"), b"X1");
+    old_file(&t.src.join("Images/a (2).jpg"), b"Y2");
+    old_file(&t.src.join("a.jpg"), b"Y2");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty(), "{:?}", p.actions);
+    assert!(skips(&t, &report).contains(&("a.jpg".to_owned(), SkipReason::DuplicateAtDestination)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stem_placeholder_with_non_utf8_name_is_skipped() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = world();
+    let name = std::ffi::OsStr::from_bytes(b"\xff.txt");
+    old_file(&t.src.join(name), b"x");
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.template = parse_template("name = \"s\"\n[[rules]]\nmatch = {}\npath = \"{stem}\"\n")
+        .unwrap()
+        .0;
+    let (p, report) = plan(&r);
+    assert!(p.actions.is_empty());
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].reason, SkipReason::InvalidName);
+}
+
+#[test]
+fn plan_passes_m1_validation() {
+    let t = world();
+    old_file(&t.src.join("a.jpg"), b"a");
+    old_file(&t.src.join("b.pdf"), b"b");
+    let r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    let (p, _) = plan(&r);
+    let journal = Journal::open_in_memory().unwrap();
+    validate(&p, &protected(&t.base), &journal, &RealFs).unwrap();
+}
+
+#[test]
+fn dest_elsewhere_and_spanish_names() {
+    let t = world();
+    let out = t.base.join("out");
+    fs::create_dir(&out).unwrap();
+    old_file(&t.src.join("a.jpg"), b"a");
+    let r = req(&t, &out, "by-type", FolderLanguage::Es);
+    let (p, _) = plan(&r);
+    match &p.actions[1] {
+        Action::Move { to, .. } => assert_eq!(to, &out.join("Imágenes/a.jpg")),
+        other => panic!("{other:?}"),
+    }
+}
