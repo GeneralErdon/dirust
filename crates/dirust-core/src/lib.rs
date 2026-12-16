@@ -6,6 +6,7 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod classify;
+pub mod config;
 pub mod execute;
 pub mod fsops;
 pub mod journal;
