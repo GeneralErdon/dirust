@@ -3,7 +3,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dirust_core::config::{self, Config};
+use dirust_core::config::Config;
 use dirust_core::execute::validate::validate;
 use dirust_core::execute::{ActionOutcome, ApplyContext, ApplyReport, apply};
 use dirust_core::fsops::RealFs;
@@ -20,8 +20,10 @@ use crate::exit::ExitStatus;
 use crate::output::{CliError, ErrorCode, Success, describe, human_plan, print_stderr};
 
 pub mod apply;
+pub mod config;
 pub mod history;
 pub mod organize;
+pub mod template;
 pub mod undo;
 
 /// Global options every command sees.
@@ -70,6 +72,8 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
             plan_out,
             yes,
         } => undo::run(ctx, *id, *dry_run, plan_out.as_deref(), *yes),
+        Command::Template { action } => template::run(action),
+        Command::Config { action } => config::run(ctx, action),
     }
 }
 
@@ -88,7 +92,7 @@ impl Engine {
     pub fn discover() -> Result<Engine, CliError> {
         let dirs = AppDirs::discover()?;
         let protected = ProtectedPaths::new(&home_dir()?, &dirs);
-        let config = config::load(&config::config_path(&dirs))?;
+        let config = dirust_core::config::load(&dirust_core::config::config_path(&dirs))?;
         Ok(Engine {
             dirs,
             protected,

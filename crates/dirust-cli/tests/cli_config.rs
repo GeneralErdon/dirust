@@ -75,3 +75,78 @@ fn confirmation_hint_mentions_only_real_flags() {
     assert!(stderr.contains("--yes"), "{stderr}");
     assert!(!stderr.contains("--plan-out"), "{stderr}");
 }
+
+#[test]
+fn set_then_get_round_trip() {
+    let env = Env::new();
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "folder_language", "es"]),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["command"], "config set");
+    assert_eq!(v["data"]["value"], "es");
+    let (code, v) = json(
+        env.cmd()
+            .args(["config", "get", "folder_language", "--json"]),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["key"], "folder_language");
+    assert_eq!(v["data"]["value"], "es");
+}
+
+#[test]
+fn set_rejects_bad_value() {
+    let env = Env::new();
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "list_threshold", "abc"]),
+    );
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["error"]["code"], "config_invalid");
+}
+
+#[test]
+fn agent_cannot_enable_auto_approve() {
+    let env = Env::new();
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "auto_approve", "true"]),
+    );
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["error"]["code"], "confirmation_required");
+    let (_, v) = json(env.cmd().args(["--json", "config", "get", "auto_approve"]));
+    assert_eq!(v["data"]["value"], false);
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "auto_approve", "false"]),
+    );
+    assert_eq!(code, 0, "{v}");
+}
+
+#[test]
+fn config_path_points_into_config_dir() {
+    let env = Env::new();
+    let (code, v) = json(env.cmd().args(["--json", "config", "path"]));
+    assert_eq!(code, 0);
+    let path = v["data"]["path"].as_str().unwrap();
+    assert!(path.ends_with("config.toml"), "{path}");
+    assert!(
+        path.starts_with(env.config_dir().to_str().unwrap()),
+        "{path}"
+    );
+}
+
+#[test]
+fn config_commands_work_with_broken_config() {
+    let env = Env::new();
+    env.write_config("colour = 1\n");
+    let (code, _) = json(env.cmd().args(["--json", "config", "path"]));
+    assert_eq!(code, 0);
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "get", "folder_language"]),
+    );
+    assert_eq!(code, 1);
+    assert_eq!(v["error"]["code"], "config_invalid");
+}

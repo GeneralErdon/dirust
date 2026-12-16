@@ -41,9 +41,88 @@ For AI agents and scripts (never blocks, never applies without --yes):
       applies exactly the reviewed plan (re-validated first)
   --detail adds the full action list to the JSON.";
 
+const TEMPLATE_HELP: &str = "\
+Examples:
+  dirust template list
+  dirust template show by-date
+  dirust template new trips --from photos-trip   then edit the printed path
+  dirust template validate ./my-template.toml
+  dirust organize ~/Pictures -t trips --set event=Rome --dry-run";
+
+const CONFIG_HELP: &str = "\
+Keys: default_template, folder_language, default_dest, include_hidden,
+      min_age_secs, list_threshold, exclude, auto_approve
+
+Examples:
+  dirust config get folder_language
+  dirust config set folder_language es
+  dirust config set default_template by-date
+  dirust config path
+
+auto_approve applies only when a person runs dirust in a terminal; it can be
+enabled only from a terminal, never under --json or --no-input.";
+
+/// `dirust template …`.
+#[derive(Subcommand, Debug)]
+pub enum TemplateCmd {
+    /// List built-in and user templates.
+    List,
+    /// Print a template's TOML.
+    Show {
+        /// Template name or path to a .toml file.
+        name: String,
+    },
+    /// Create a user template (a skeleton, or a copy of --from).
+    New {
+        /// Name of the new template (letters, digits, `-`, `_`).
+        name: String,
+        /// Template to copy.
+        #[arg(long, value_name = "NAME|FILE")]
+        from: Option<String>,
+    },
+    /// Check a template and report every issue.
+    Validate {
+        /// Template name or path to a .toml file.
+        target: String,
+    },
+    /// Print the user template folder.
+    Path,
+}
+
+/// `dirust config …`.
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    /// Print the effective value of a key.
+    Get {
+        /// Config key.
+        key: String,
+    },
+    /// Validate and store a value (comments in the file are kept).
+    Set {
+        /// Config key.
+        key: String,
+        /// New value (lists: comma-separated).
+        value: String,
+    },
+    /// Print the config file path.
+    Path,
+}
+
 /// Subcommands.
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Manage organize templates.
+    #[command(after_help = TEMPLATE_HELP)]
+    Template {
+        #[command(subcommand)]
+        action: TemplateCmd,
+    },
+    /// Read or change settings.
+    #[command(after_help = CONFIG_HELP)]
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
     /// Sort a folder's files into subfolders using a template.
     #[command(after_help = ORGANIZE_HELP)]
     Organize {
@@ -118,9 +197,21 @@ impl Command {
             Command::Apply { .. } => "apply",
             Command::History { .. } => "history",
             Command::Undo { .. } => "undo",
+            Command::Template { action } => match action {
+                TemplateCmd::List => "template list",
+                TemplateCmd::Show { .. } => "template show",
+                TemplateCmd::New { .. } => "template new",
+                TemplateCmd::Validate { .. } => "template validate",
+                TemplateCmd::Path => "template path",
+            },
+            Command::Config { action } => match action {
+                ConfigCmd::Get { .. } => "config get",
+                ConfigCmd::Set { .. } => "config set",
+                ConfigCmd::Path => "config path",
+            },
         }
     }
 }
 
 /// Subcommand names, to label usage errors.
-pub const COMMAND_NAMES: &[&str] = &["organize", "apply", "history", "undo"];
+pub const COMMAND_NAMES: &[&str] = &["organize", "apply", "history", "undo", "template", "config"];
