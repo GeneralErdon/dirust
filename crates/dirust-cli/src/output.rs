@@ -4,14 +4,17 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 
+use dirust_core::config::ConfigError;
 use dirust_core::execute::ApplyError;
 use dirust_core::execute::validate::ValidationError;
 use dirust_core::journal::JournalError;
 use dirust_core::journal::reconcile::Reconciled;
+use dirust_core::organize::OrganizeError;
 use dirust_core::pathcodec::path_to_json;
 use dirust_core::paths::PathsError;
 use dirust_core::plan::{Action, Plan, PlanError};
 use dirust_core::session::SessionError;
+use dirust_core::template::{TemplateError, VarError};
 use dirust_core::undo::UndoError;
 use serde_json::{Value, json};
 
@@ -33,6 +36,15 @@ pub enum ErrorCode {
     AlreadyUndone,
     IsUndo,
     IoError,
+    ConfigInvalid,
+    TemplateNotFound,
+    TemplateInvalid,
+    MissingVariable,
+    UnknownVariable,
+    PlanOutExists,
+    DestNotFound,
+    RootIsProject,
+    AlreadyExists,
 }
 
 impl ErrorCode {
@@ -51,6 +63,15 @@ impl ErrorCode {
             ErrorCode::AlreadyUndone => "already_undone",
             ErrorCode::IsUndo => "is_undo",
             ErrorCode::IoError => "io_error",
+            ErrorCode::ConfigInvalid => "config_invalid",
+            ErrorCode::TemplateNotFound => "template_not_found",
+            ErrorCode::TemplateInvalid => "template_invalid",
+            ErrorCode::MissingVariable => "missing_variable",
+            ErrorCode::UnknownVariable => "unknown_variable",
+            ErrorCode::PlanOutExists => "plan_out_exists",
+            ErrorCode::DestNotFound => "dest_not_found",
+            ErrorCode::RootIsProject => "root_is_project",
+            ErrorCode::AlreadyExists => "already_exists",
         }
     }
 }
@@ -103,7 +124,9 @@ impl CliError {
 
     pub fn exit(&self) -> ExitStatus {
         match self.code {
-            ErrorCode::UsageError => ExitStatus::Usage,
+            ErrorCode::UsageError | ErrorCode::MissingVariable | ErrorCode::UnknownVariable => {
+                ExitStatus::Usage
+            }
             ErrorCode::ConfirmationRequired => ExitStatus::ConfirmationRequired,
             ErrorCode::InvalidPlan
             | ErrorCode::PlanRejected
@@ -115,7 +138,14 @@ impl CliError {
             | ErrorCode::NotFound
             | ErrorCode::AlreadyUndone
             | ErrorCode::IsUndo
-            | ErrorCode::IoError => ExitStatus::Error,
+            | ErrorCode::IoError
+            | ErrorCode::ConfigInvalid
+            | ErrorCode::TemplateNotFound
+            | ErrorCode::TemplateInvalid
+            | ErrorCode::PlanOutExists
+            | ErrorCode::DestNotFound
+            | ErrorCode::RootIsProject
+            | ErrorCode::AlreadyExists => ExitStatus::Error,
         }
     }
 }
@@ -222,6 +252,86 @@ impl From<PathsError> for CliError {
     }
 }
 
+impl From<ConfigError> for CliError {
+    fn from(e: ConfigError) -> CliError {
+        let details = match e.key() {
+            Some(key) => json!({ "key": key }),
+            None => json!({}),
+        };
+        CliError::new(ErrorCode::ConfigInvalid, e.to_string()).with_details(details)
+    }
+}
+
+impl From<TemplateError> for CliError {
+    fn from(e: TemplateError) -> CliError {
+        let message = e.to_string();
+        match e {
+            TemplateError::NotFound { available, .. } => {
+                CliError::new(ErrorCode::TemplateNotFound, message)
+                    .with_details(json!({ "available": available }))
+            }
+            TemplateError::Invalid(issues) => {
+                let first = issues
+                    .iter()
+                    .find(|i| i.severity == dirust_core::template::Severity::Error)
+                    .map(|i| format!(": {} at {}", i.message, i.location))
+                    .unwrap_or_default();
+                CliError::new(ErrorCode::TemplateInvalid, format!("{message}{first}"))
+                    .with_details(json!({ "issues": issues }))
+            }
+            TemplateError::InvalidName(_) => CliError::new(ErrorCode::UsageError, message),
+            TemplateError::Exists(path) => CliError::new(ErrorCode::AlreadyExists, message)
+                .with_details(json!({ "path": path_to_json(&path) })),
+            TemplateError::Io { path, .. } => CliError::new(ErrorCode::IoError, message)
+                .with_details(json!({ "path": path_to_json(&path) })),
+        }
+    }
+}
+
+impl From<VarError> for CliError {
+    fn from(e: VarError) -> CliError {
+        let message = e.to_string();
+        match e {
+            VarError::Missing(vars) => {
+                let variables: Vec<Value> = vars
+                    .iter()
+                    .map(|v| json!({ "name": v.name, "prompt": v.prompt }))
+                    .collect();
+                CliError::new(
+                    ErrorCode::MissingVariable,
+                    format!("{message} (pass --set NAME=VALUE)"),
+                )
+                .with_details(json!({ "variables": variables }))
+            }
+            VarError::Unknown(name) => CliError::new(ErrorCode::UnknownVariable, message)
+                .with_details(json!({ "variable": name })),
+        }
+    }
+}
+
+impl From<OrganizeError> for CliError {
+    fn from(e: OrganizeError) -> CliError {
+        let message = e.to_string();
+        match e {
+            OrganizeError::SourceNotFound(path) | OrganizeError::SourceNotADirectory(path) => {
+                CliError::new(ErrorCode::NotFound, message)
+                    .with_details(json!({ "path": path_to_json(&path) }))
+            }
+            OrganizeError::DestNotFound(path) => CliError::new(ErrorCode::DestNotFound, message)
+                .with_details(json!({ "path": path_to_json(&path) })),
+            OrganizeError::RootIsProject { marker } => {
+                CliError::new(ErrorCode::RootIsProject, message)
+                    .with_details(json!({ "marker": marker }))
+            }
+            OrganizeError::InvalidExclude { glob, .. } => {
+                CliError::new(ErrorCode::UsageError, message).with_details(json!({ "glob": glob }))
+            }
+            OrganizeError::Io { path, .. } => CliError::new(ErrorCode::IoError, message)
+                .with_details(json!({ "path": path_to_json(&path) })),
+        }
+    }
+}
+
 /// A successful command: JSON data, human text and the exit status.
 #[derive(Debug)]
 pub struct Success {
@@ -259,6 +369,11 @@ pub fn emit(
                     print_stderr(
                         "hint: run it in a terminal to be asked, or pass --yes to approve\n",
                     );
+                    if let Some(plan) = err.details.get("plan_file").and_then(Value::as_str) {
+                        print_stderr(&format!(
+                            "saved plan: {plan} (apply it with `dirust apply {plan} --yes`)\n"
+                        ));
+                    }
                 }
             }
             err.exit()
@@ -320,10 +435,7 @@ pub fn human_plan(plan: &Plan) -> String {
             let _ = writeln!(out, "  {}", describe(action));
         }
     } else {
-        let _ = writeln!(
-            out,
-            "  (too many to list; use --plan-out to export the full plan)"
-        );
+        let _ = writeln!(out, "  (too many to list)");
     }
     out
 }
