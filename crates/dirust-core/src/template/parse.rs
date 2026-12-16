@@ -324,7 +324,12 @@ impl Validator {
                 .literal_separator(true)
                 .build()
             {
-                Ok(g) => matcher.glob = Some(g.compile_matcher()),
+                // `compile_matcher` panics on globs too big to compile; the
+                // set builder reports the same failure as an error.
+                Ok(g) => match globset::GlobSetBuilder::new().add(g).build() {
+                    Ok(set) => matcher.glob = Some(set),
+                    Err(e) => self.error("invalid_glob", &glob_at, format!("invalid glob: {e}")),
+                },
                 Err(e) => self.error("invalid_glob", &glob_at, format!("invalid glob: {e}")),
             }
         }

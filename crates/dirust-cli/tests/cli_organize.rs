@@ -360,3 +360,25 @@ fn recursive_reports_sources_and_removed_dirs() {
     assert_eq!(v["data"]["removed_dirs"]["total"], 1);
     assert_eq!(v["data"]["removed_dirs"]["examples"][0], "old");
 }
+
+#[test]
+fn many_special_folders_keep_json_compact() {
+    let env = Env::new();
+    for i in 0..300 {
+        env.file(&format!("a:{i}.txt"), b"x");
+    }
+    let template = env.base.join("stem.toml");
+    fs::write(&template, "name = \"stem\"\n[[rules]]\npath = \"{stem}\"\n").unwrap();
+    let out = organize(&env)
+        .arg("--dry-run")
+        .arg("-t")
+        .arg(&template)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["data"]["folders"].as_array().unwrap().len(), 50);
+    assert_eq!(v["data"]["folders_truncated"], 250);
+    assert!(v["data"]["folders"][0]["special"].as_bool().unwrap());
+    assert!(out.stdout.len() < 16 * 1024, "{} bytes", out.stdout.len());
+}

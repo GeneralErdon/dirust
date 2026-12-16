@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
 
-use globset::GlobMatcher;
+use globset::GlobSet;
 use serde::Serialize;
 
 use crate::classify::{Category, extension_lower};
@@ -68,7 +68,7 @@ pub enum Fallback {
 pub struct Matcher {
     categories: Vec<Category>,
     extensions: Vec<String>,
-    glob: Option<GlobMatcher>,
+    glob: Option<GlobSet>,
     min_size: Option<u64>,
     max_size: Option<u64>,
 }

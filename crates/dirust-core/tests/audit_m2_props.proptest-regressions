@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b6fd85dccee4d8fd32aa9fe3e243c99759e545771554ce8b75ab9b7041617920 # shrinks to case = Case { files: [FileSpec { dir: 0, name: [112, 104, 111, 116, 111, 46, 109, 111, 118], content: 3 }, FileSpec { dir: 1, name: [112, 104, 111, 116, 111, 46, 109, 111, 118], content: 3 }], template: 1, spanish: false, recursive: true, dest_mode: 0, event: 0 }, shift = 1

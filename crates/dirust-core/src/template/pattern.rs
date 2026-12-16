@@ -447,16 +447,36 @@ fn tokens_of(segment: &Segment, ctx: &RenderCtx<'_>) -> Option<Vec<Token>> {
 }
 
 fn match_tokens(tokens: &[Token], text: &str, lang: FolderLanguage) -> bool {
-    let Some((first, rest)) = tokens.split_first() else {
-        return text.is_empty();
+    // Failed (token index, byte offset) pairs: each is tried once, so the
+    // backtracking is O(tokens × text) instead of exponential.
+    let mut failed = std::collections::HashSet::new();
+    match_from(tokens, 0, text, 0, lang, &mut failed)
+}
+
+fn match_from(
+    tokens: &[Token],
+    ti: usize,
+    text: &str,
+    at: usize,
+    lang: FolderLanguage,
+    failed: &mut std::collections::HashSet<(usize, usize)>,
+) -> bool {
+    let Some(token) = tokens.get(ti) else {
+        return at == text.len();
     };
-    match first {
-        Token::Lit(lit) => text
-            .strip_prefix(lit.as_str())
-            .is_some_and(|tail| match_tokens(rest, tail, lang)),
+    if failed.contains(&(ti, at)) {
+        return false;
+    }
+    let rest = &text[at..];
+    let matched = match token {
+        Token::Lit(lit) => {
+            rest.starts_with(lit.as_str())
+                && match_from(tokens, ti + 1, text, at + lit.len(), lang, failed)
+        }
         Token::MonthName => lang.month_names().iter().any(|name| {
-            text.strip_prefix(folder_key(name).as_str())
-                .is_some_and(|tail| match_tokens(rest, tail, lang))
+            let key = folder_key(name);
+            rest.starts_with(key.as_str())
+                && match_from(tokens, ti + 1, text, at + key.len(), lang, failed)
         }),
         Token::Num {
             min,
@@ -464,10 +484,10 @@ fn match_tokens(tokens: &[Token], text: &str, lang: FolderLanguage) -> bool {
             digits,
             pad,
         } => {
-            let available = text.bytes().take_while(u8::is_ascii_digit).count();
+            let available = rest.bytes().take_while(u8::is_ascii_digit).count();
             let longest = available.min((*digits).max(pad.unwrap_or(0)));
             (1..=longest).any(|len| {
-                let candidate = &text[..len];
+                let candidate = &rest[..len];
                 let Ok(value) = candidate.parse::<i64>() else {
                     return false;
                 };
@@ -480,8 +500,12 @@ fn match_tokens(tokens: &[Token], text: &str, lang: FolderLanguage) -> bool {
                 };
                 (*min..=*max).contains(&value)
                     && format!("{value:0width$}") == candidate
-                    && match_tokens(rest, &text[len..], lang)
+                    && match_from(tokens, ti + 1, text, at + len, lang, failed)
             })
         }
+    };
+    if !matched {
+        failed.insert((ti, at));
     }
+    matched
 }

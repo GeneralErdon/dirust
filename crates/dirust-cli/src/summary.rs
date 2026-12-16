@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::output::human_bytes;
 
-/// Most destination folders listed (special folders are always listed).
+/// Most destination folders listed (special folders first).
 pub const MAX_FOLDERS: usize = 50;
 /// Most source folders listed.
 pub const MAX_SOURCES: usize = 10;
@@ -39,22 +39,26 @@ pub fn rel(path: &Path, base: &Path) -> String {
     }
 }
 
-/// The folders to list: every special folder, then the largest others, in
-/// report order. Returns them and how many were left out.
+/// The folders to list, at most [`MAX_FOLDERS`], in report order. Special
+/// folders (fallback or sanitized) take the places first, then the largest
+/// others. Returns them and how many were left out.
 fn capped_folders(report: &PlanReport) -> (Vec<&FolderSummary>, usize) {
     let specials = report.folders.iter().filter(|f| f.special).count();
-    let mut room = MAX_FOLDERS.saturating_sub(specials);
+    let mut special_room = specials.min(MAX_FOLDERS);
+    let mut other_room = MAX_FOLDERS - special_room;
     let listed: Vec<&FolderSummary> = report
         .folders
         .iter()
         .filter(|f| {
-            if f.special {
-                return true;
-            }
-            if room == 0 {
+            let room = if f.special {
+                &mut special_room
+            } else {
+                &mut other_room
+            };
+            if *room == 0 {
                 return false;
             }
-            room -= 1;
+            *room -= 1;
             true
         })
         .collect();

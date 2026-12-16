@@ -234,7 +234,7 @@ fn read_capped(path: &Path) -> Result<String, TemplateError> {
         path: path.to_path_buf(),
         source,
     };
-    let file = std::fs::File::open(path).map_err(io_err)?;
+    let file = crate::fsops::open_regular(path).map_err(io_err)?;
     let mut bytes = Vec::new();
     file.take(MAX_TEMPLATE_BYTES + 1)
         .read_to_end(&mut bytes)

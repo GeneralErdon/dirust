@@ -44,8 +44,8 @@ pub fn run(ctx: &Ctx, action: &ConfigCmd) -> Result<Success, CliError> {
     }
 }
 
-/// Whether `value` would turn a boolean on (anything else is left to
-/// `config::set` to accept or reject).
+/// Whether `value` turns a boolean on, exactly as `config::set` reads it
+/// (anything else is left to `config::set` to reject before asking).
 fn enables(value: &str) -> bool {
     value.trim().eq_ignore_ascii_case("true")
 }

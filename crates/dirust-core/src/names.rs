@@ -117,9 +117,10 @@ pub fn folder_key_os(name: &OsStr) -> String {
 }
 
 /// Device names Windows refuses as file or folder names.
-pub const RESERVED_WINDOWS: [&str; 22] = [
+pub const RESERVED_WINDOWS: [&str; 28] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
+    "COM³", "LPT¹", "LPT²", "LPT³",
 ];
 
 /// Maximum bytes of one rendered folder segment.
@@ -132,7 +133,8 @@ pub fn is_forbidden_char(c: char) -> bool {
 
 /// Whether the part before the first dot is a Windows reserved name.
 pub fn is_reserved_windows(name: &str) -> bool {
-    let base = name.split('.').next().unwrap_or(name);
+    // Windows ignores spaces before the extension: `CON .x` is `CON`.
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     RESERVED_WINDOWS
         .iter()
         .any(|r| r.eq_ignore_ascii_case(base))

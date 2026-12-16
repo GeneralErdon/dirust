@@ -119,7 +119,11 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 }
 
 fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
-    match std::fs::read_to_string(path) {
+    let read = crate::fsops::open_regular(path).and_then(|mut file| {
+        let mut text = String::new();
+        io::Read::read_to_string(&mut file, &mut text).map(|_| text)
+    });
+    match read {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(ConfigError::Io {
@@ -265,7 +269,7 @@ fn value_from_text(key: &str, text: &str) -> Result<toml_edit::Value, ConfigErro
             .ok_or_else(|| invalid(key, "expected a whole number of at least 0"))
     };
     Ok(match key {
-        "auto_approve" | "include_hidden" => match text.trim() {
+        "auto_approve" | "include_hidden" => match text.trim().to_ascii_lowercase().as_str() {
             "true" => true.into(),
             "false" => false.into(),
             _ => return Err(invalid(key, "expected true or false")),
@@ -301,6 +305,9 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<Config, ConfigError> {
         }
         _ => path.to_path_buf(),
     };
+    // Read-modify-write under an exclusive lock, so concurrent `set`s of
+    // different keys never lose each other's change.
+    let _lock = lock_beside(&target)?;
     let text = read_text(&target)?.unwrap_or_default();
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
@@ -312,6 +319,33 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<Config, ConfigError> {
     let config = parse_config(&new_text)?;
     write_atomically(&target, new_text.as_bytes())?;
     Ok(config)
+}
+
+/// Lock `.{name}.lock` next to `target` (created if needed), waiting for
+/// other writers; released when the returned file is dropped.
+fn lock_beside(target: &Path) -> Result<std::fs::File, ConfigError> {
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.toml".to_owned());
+    let path = dir.join(format!(".{name}.lock"));
+    let io_err = |source| ConfigError::Io {
+        path: path.clone(),
+        source,
+    };
+    std::fs::create_dir_all(dir).map_err(io_err)?;
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(io_err)?;
+    file.lock().map_err(io_err)?;
+    Ok(file)
 }
 
 fn write_atomically(target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {

@@ -4,6 +4,12 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # chrono is unmaintained (not a vulnerability). It comes only through
+    # nom-exif's date types; dirust reads their Display text and timestamp and
+    # uses jiff for its own dates. Revisit when nom-exif drops chrono.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained transitive dep of nom-exif; no known vulnerability" },
+]
 
 [licenses]
 version = 2

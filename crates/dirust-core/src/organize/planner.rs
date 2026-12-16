@@ -628,7 +628,9 @@ impl<'a> Planner<'a> {
                 .filter(|r| r.parent() == Some(path))
                 .count();
             let moved = moved_out.get(path).copied().unwrap_or(0);
-            if dir.entries == moved + removed_children {
+            // Only folders our moves empty: one that was already empty (0 == 0)
+            // is the user's structure and stays.
+            if dir.entries > 0 && dir.entries == moved + removed_children {
                 removable.push(path.to_path_buf());
             }
         }
@@ -759,7 +761,20 @@ fn path_too_long(path: &Path) -> bool {
     path.as_os_str().encode_wide().count() > 32_000
 }
 
+/// Longest usable path in bytes: `PATH_MAX` counts the trailing NUL
+/// (Linux 4096, macOS 1024).
+#[cfg(all(not(windows), target_os = "macos"))]
+const MAX_PATH_BYTES: usize = 1023;
+#[cfg(all(not(windows), not(target_os = "macos")))]
+const MAX_PATH_BYTES: usize = 4095;
+
+/// Room kept in the target folder for a cross-disk temp name
+/// (`.dirust-tmp-<op>-<seq>`), so a planned move never fails at apply.
+#[cfg(not(windows))]
+const TEMP_NAME_ROOM: usize = 64;
+
 #[cfg(not(windows))]
 fn path_too_long(path: &Path) -> bool {
-    path.as_os_str().len() > 4096
+    let parent = path.parent().map_or(0, |p| p.as_os_str().len());
+    path.as_os_str().len() > MAX_PATH_BYTES || parent + 1 + TEMP_NAME_ROOM > MAX_PATH_BYTES
 }

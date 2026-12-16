@@ -99,3 +99,11 @@ fn sanitize_segment_spec_cases() {
     let out = sanitize_segment(&dotted);
     assert!(!out.ends_with('.') && !out.ends_with(' '), "{out:?}");
 }
+
+#[test]
+fn windows_reserved_with_space_or_superscript() {
+    assert_eq!(sanitize_segment("CON .x"), "CON _.x");
+    assert_eq!(sanitize_segment("com¹"), "com¹_");
+    assert_eq!(sanitize_segment("LPT³.txt"), "LPT³_.txt");
+    assert_eq!(sanitize_segment("CONSOLE"), "CONSOLE");
+}

@@ -150,3 +150,19 @@ fn config_commands_work_with_broken_config() {
     assert_eq!(code, 1);
     assert_eq!(v["error"]["code"], "config_invalid");
 }
+
+#[test]
+fn booleans_ignore_case_and_uppercase_true_still_asks() {
+    let env = Env::new();
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "auto_approve", "TRUE"]),
+    );
+    assert_eq!(code, 3, "{v}");
+    let (code, v) = json(
+        env.cmd()
+            .args(["--json", "config", "set", "include_hidden", "True"]),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["value"], true);
+}

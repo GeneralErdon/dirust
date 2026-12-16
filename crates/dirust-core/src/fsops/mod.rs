@@ -14,6 +14,19 @@ pub mod faulty;
 
 pub use real::RealFs;
 
+/// Open `path` for reading only if it is a regular file (symlinks are
+/// followed). A FIFO, socket or device would block `open` or never end, so
+/// it is refused with `InvalidInput` before opening.
+pub fn open_regular(path: &Path) -> io::Result<std::fs::File> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    std::fs::File::open(path)
+}
+
 #[cfg(all(unix, feature = "test-util"))]
 #[doc(hidden)]
 pub use noreplace::link_then_unlink;
