@@ -1,0 +1,14 @@
+name = "downloads"
+description = "Downloads: installers and archives apart (easy to clean), media and documents by year"
+
+[[rules]]
+match = { category = ["installer", "archive"] }
+path = "{category}"
+
+[[rules]]
+match = { category = ["document", "image", "video", "audio"] }
+path = "{category}/{year}"
+
+[[rules]]
+match = {}
+path = "{category}"

@@ -1,0 +1,6 @@
+name = "by-type"
+description = "One folder per kind of file: Documents, Images, Videos, Archives…"
+
+[[rules]]
+match = {}
+path = "{category}"

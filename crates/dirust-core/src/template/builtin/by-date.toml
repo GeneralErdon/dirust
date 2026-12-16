@@ -1,0 +1,6 @@
+name = "by-date"
+description = "Year and month folders from each file's date"
+
+[[rules]]
+match = {}
+path = "{year}/{month:02}-{month_name}"

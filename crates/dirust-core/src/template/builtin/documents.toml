@@ -1,0 +1,9 @@
+name = "documents"
+description = "Documents by type and year (pdf/2024); other files stay where they are"
+
+[[rules]]
+match = { category = "document" }
+path = "{ext}/{year}"
+
+[fallback]
+action = "skip"
