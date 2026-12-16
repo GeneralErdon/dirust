@@ -21,6 +21,7 @@ use crate::output::{CliError, ErrorCode, Success, describe, human_plan, print_st
 
 pub mod apply;
 pub mod history;
+pub mod organize;
 pub mod undo;
 
 /// Global options every command sees.
@@ -33,6 +34,34 @@ pub struct Ctx {
 /// Run one subcommand.
 pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
     match command {
+        Command::Organize {
+            dir,
+            template,
+            dest,
+            set,
+            recursive,
+            exclude,
+            folder_lang,
+            dry_run,
+            plan_out,
+            detail,
+            yes,
+        } => organize::run(
+            ctx,
+            &organize::Args {
+                dir,
+                template: template.as_deref(),
+                dest: dest.as_deref(),
+                set,
+                recursive: *recursive,
+                exclude,
+                folder_lang: folder_lang.as_deref(),
+                dry_run: *dry_run,
+                plan_out: plan_out.as_deref(),
+                detail: *detail,
+                yes: *yes,
+            },
+        ),
         Command::Apply { plan, yes } => apply::run(ctx, plan, *yes),
         Command::History { limit } => history::run(*limit),
         Command::Undo {

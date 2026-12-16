@@ -5,6 +5,7 @@ mod commands;
 mod confirm;
 mod exit;
 mod output;
+mod summary;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

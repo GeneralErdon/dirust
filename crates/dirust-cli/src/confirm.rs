@@ -68,8 +68,6 @@ pub fn ask(prompt: &str) -> bool {
     let _ = err.flush();
     drop(err);
     let mut answer = String::new();
-    matches!(
-        io::stdin().lock().read_line(&mut answer),
-        Ok(_) if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
-    )
+    io::stdin().lock().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
