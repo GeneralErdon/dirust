@@ -15,7 +15,7 @@ use super::date::DateSource;
 use super::report::{
     FOLDER_EXAMPLES, FolderSummary, PlanReport, Renamed, Skip, SkipReason, SourceSummary,
 };
-use super::scan::{ScanOptions, ScannedFile, build_exclude, root_project_marker, scan};
+use super::scan::{ScanOptions, ScannedDir, ScannedFile, build_exclude, root_project_marker, scan};
 use super::{DateFn, OrganizeError, OrganizeRequest};
 use crate::classify::{Category, category_of, extension_lower};
 use crate::fsops::{EntryKind, FileSystem};
@@ -94,7 +94,7 @@ pub(super) fn plan(
     for (job, date) in jobs.iter().zip(found) {
         planner.place(job, date);
     }
-    Ok(planner.finish())
+    Ok(planner.finish(&scanned.dirs))
 }
 
 enum DirError {
@@ -127,8 +127,32 @@ struct Job<'a> {
     fallback: bool,
 }
 
-/// Names in one directory, grouped by folder key.
-type Listing = HashMap<String, Vec<OsString>>;
+/// Names in one directory, grouped by folder key, plus the ` (n)` family
+/// index: base key (one suffix removed) → keys of the suffixed names.
+#[derive(Default, Clone)]
+struct Listing {
+    names: HashMap<String, Vec<OsString>>,
+    families: HashMap<String, Vec<String>>,
+}
+
+impl Listing {
+    fn insert(&mut self, name: OsString) {
+        let key = folder_key_os(&name);
+        if !self.names.contains_key(&key)
+            && let Some(base) = suffix_base(&key)
+        {
+            self.families.entry(base).or_default().push(key.clone());
+        }
+        self.names.entry(key).or_default().push(name);
+    }
+}
+
+/// Moves already planned into one folder, indexed like [`Listing`].
+#[derive(Default)]
+struct PlannedDir {
+    by_key: HashMap<String, Planned>,
+    families: HashMap<String, Vec<String>>,
+}
 
 /// A move already in the plan.
 struct Planned {
@@ -155,8 +179,8 @@ struct Planner<'a> {
     /// Folders the plan creates: parent → key → name.
     new_dirs: HashMap<PathBuf, HashMap<String, OsString>>,
     create_order: Vec<PathBuf>,
-    /// Planned targets: folder → key → move.
-    targets: HashMap<PathBuf, HashMap<String, Planned>>,
+    /// Planned targets per folder.
+    targets: HashMap<PathBuf, PlannedDir>,
     moves: Vec<Action>,
     hashes: HashMap<PathBuf, blake3::Hash>,
     skipped: Vec<Skip>,
@@ -328,12 +352,11 @@ impl<'a> Planner<'a> {
     fn listing(&mut self, dir: &Path) -> Option<&Listing> {
         if !self.listings.contains_key(dir) {
             let listing = std::fs::read_dir(dir).ok().and_then(|entries| {
-                let mut map: Listing = HashMap::new();
+                let mut listing = Listing::default();
                 for entry in entries {
-                    let name = entry.ok()?.file_name();
-                    map.entry(folder_key_os(&name)).or_default().push(name);
+                    listing.insert(entry.ok()?.file_name());
                 }
-                Some(map)
+                Some(listing)
             });
             self.listings.insert(dir.to_path_buf(), listing);
         }
@@ -353,7 +376,7 @@ impl<'a> Planner<'a> {
             }
             if !new {
                 let listing = self.listing(&path).ok_or(SkipReason::Unreadable)?;
-                if let Some(names) = listing.get(&key) {
+                if let Some(names) = listing.names.get(&key) {
                     let chosen = names
                         .iter()
                         .find(|n| n.as_os_str() == OsStr::new(segment))
@@ -404,6 +427,21 @@ impl<'a> Planner<'a> {
         Ok(source_hash == other_hash)
     }
 
+    /// Whether `key` is used in `folder`, on disk or by a planned move.
+    fn is_taken(&self, folder: &Folder, key: &str) -> bool {
+        let on_disk = !folder.new
+            && self
+                .listings
+                .get(&folder.path)
+                .and_then(Option::as_ref)
+                .is_some_and(|l| l.names.contains_key(key));
+        on_disk
+            || self
+                .targets
+                .get(&folder.path)
+                .is_some_and(|t| t.by_key.contains_key(key))
+    }
+
     /// The target path, and whether it got a ` (n)` suffix.
     fn choose_target(
         &mut self,
@@ -411,36 +449,26 @@ impl<'a> Planner<'a> {
         name: &OsStr,
         folder: &Folder,
     ) -> Result<(PathBuf, bool), SkipReason> {
+        if !folder.new && self.listing(&folder.path).is_none() {
+            return Err(SkipReason::Unreadable);
+        }
         let key = folder_key_os(name);
-        let disk: Listing = if folder.new {
-            Listing::new()
-        } else {
-            self.listing(&folder.path)
-                .cloned()
-                .ok_or(SkipReason::Unreadable)?
-        };
-        let planned_keys: Vec<String> = self
-            .targets
-            .get(&folder.path)
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-        let taken = |k: &str| disk.contains_key(k) || planned_keys.iter().any(|p| p == k);
-        if !taken(&key) {
+        if !self.is_taken(folder, &key) {
             return Ok((folder.path.join(name), false));
         }
 
-        let (stem, ext) = split_name(name);
-        let stem_key = folder_key_os(&stem);
-        let ext_key = ext.as_deref().map(folder_key_os).unwrap_or_default();
-        let in_family = |k: &str| k == key || is_suffixed(k, &stem_key, &ext_key);
-
-        let mut family: Vec<&OsString> = disk
-            .iter()
-            .filter(|(k, _)| in_family(k))
-            .flat_map(|(_, names)| names)
-            .collect();
-        family.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
-        for candidate in family {
+        // Same content as the name or one of its ` (n)` siblings stays put.
+        let mut on_disk: Vec<OsString> = Vec::new();
+        if !folder.new
+            && let Some(listing) = self.listings.get(&folder.path).and_then(Option::as_ref)
+        {
+            let family = listing.families.get(&key).into_iter().flatten();
+            for k in std::iter::once(&key).chain(family) {
+                on_disk.extend(listing.names.get(k).into_iter().flatten().cloned());
+            }
+        }
+        on_disk.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        for candidate in on_disk {
             let path = folder.path.join(candidate);
             match self.fs.entry(&path) {
                 Ok((EntryKind::File, stamp)) if stamp.size == file.stamp.size => {
@@ -452,36 +480,36 @@ impl<'a> Planner<'a> {
                 Err(_) => return Err(SkipReason::Unreadable),
             }
         }
-        let planned_sources: Vec<(PathBuf, u64)> = self
+        let planned: Vec<(PathBuf, u64)> = self
             .targets
             .get(&folder.path)
-            .map(|m| {
-                m.iter()
-                    .filter(|(k, _)| in_family(k))
-                    .map(|(_, p)| (p.source.clone(), p.size))
+            .map(|t| {
+                let family = t.families.get(&key).into_iter().flatten();
+                std::iter::once(&key)
+                    .chain(family)
+                    .filter_map(|k| t.by_key.get(k))
+                    .map(|p| (p.source.clone(), p.size))
                     .collect()
             })
             .unwrap_or_default();
-        for (other, size) in planned_sources {
+        for (other, size) in planned {
             if size == file.stamp.size && self.same_content(&file.path, &other)? {
                 return Err(SkipReason::DuplicateInSource);
             }
         }
 
-        let (Some(stem), Some(ext)) = (stem.to_str(), ext.as_deref().map(OsStr::to_str)) else {
-            return Err(SkipReason::InvalidName);
-        };
-        let ext = match (ext, name.to_str()) {
-            (Some(ext), _) => ext,
-            (None, Some(_)) => "",
-            (None, None) => return Err(SkipReason::InvalidName),
+        let (stem, ext) = split_name(name);
+        let stem = stem.to_str().ok_or(SkipReason::InvalidName)?;
+        let ext = match &ext {
+            Some(ext) => ext.to_str().ok_or(SkipReason::InvalidName)?,
+            None => "",
         };
         for n in 1u64.. {
             let candidate = format!("{stem} ({n}){ext}");
             if candidate.len() > MAX_NAME_BYTES {
                 return Err(SkipReason::PathTooLong);
             }
-            if !taken(&folder_key(&candidate)) {
+            if !self.is_taken(folder, &folder_key(&candidate)) {
                 return Ok((folder.path.join(candidate), true));
             }
         }
@@ -503,9 +531,17 @@ impl<'a> Planner<'a> {
             self.new_dirs.entry(parent).or_default().insert(key, name);
             self.create_order.push(path);
         }
-        let target_name = target.file_name().map(folder_key_os).unwrap_or_default();
-        self.targets.entry(folder.path.clone()).or_default().insert(
-            target_name,
+        let target_key = target.file_name().map(folder_key_os).unwrap_or_default();
+        let planned_dir = self.targets.entry(folder.path.clone()).or_default();
+        if let Some(base) = suffix_base(&target_key) {
+            planned_dir
+                .families
+                .entry(base)
+                .or_default()
+                .push(target_key.clone());
+        }
+        planned_dir.by_key.insert(
+            target_key,
             Planned {
                 source: file.path.clone(),
                 size: file.stamp.size,
@@ -555,13 +591,67 @@ impl<'a> Planner<'a> {
         });
     }
 
-    fn finish(mut self) -> (Plan, PlanReport) {
+    /// Walked folders the plan empties (spec §7.5, `-R` only), deepest first.
+    ///
+    /// A folder is removable when every entry it holds is a file moving out
+    /// or a removable subfolder, and nothing the plan creates or moves into
+    /// lies inside it. Never the root, `dest`, or an ancestor of `dest`.
+    fn removable_dirs(&self, dirs: &[ScannedDir]) -> Vec<PathBuf> {
+        let mut moved_out: HashMap<&Path, usize> = HashMap::new();
+        let mut anchors: Vec<&Path> = self.create_order.iter().map(PathBuf::as_path).collect();
+        for action in &self.moves {
+            if let Action::Move { from, to, .. } = action {
+                if let Some(parent) = from.parent() {
+                    *moved_out.entry(parent).or_default() += 1;
+                }
+                anchors.extend(to.parent());
+            }
+        }
+        let mut order: Vec<&ScannedDir> = dirs.iter().collect();
+        order.sort_by(|a, b| {
+            let depth = |d: &ScannedDir| d.path.components().count();
+            depth(b)
+                .cmp(&depth(a))
+                .then_with(|| a.path.as_os_str().cmp(b.path.as_os_str()))
+        });
+        let mut removable: Vec<PathBuf> = Vec::new();
+        for dir in order {
+            let path = dir.path.as_path();
+            if path == self.source || is_within(self.dest, path) {
+                continue;
+            }
+            if anchors.iter().any(|a| is_within(a, path)) {
+                continue;
+            }
+            let removed_children = removable
+                .iter()
+                .filter(|r| r.parent() == Some(path))
+                .count();
+            let moved = moved_out.get(path).copied().unwrap_or(0);
+            if dir.entries == moved + removed_children {
+                removable.push(path.to_path_buf());
+            }
+        }
+        removable
+    }
+
+    fn finish(mut self, dirs: &[ScannedDir]) -> (Plan, PlanReport) {
+        let removed_dirs = if self.req.recursive {
+            self.removable_dirs(dirs)
+        } else {
+            Vec::new()
+        };
         let mut actions: Vec<Action> = self
             .create_order
             .drain(..)
             .map(|path| Action::CreateDir { path })
             .collect();
         actions.append(&mut self.moves);
+        actions.extend(
+            removed_dirs
+                .iter()
+                .map(|path| Action::RemoveEmptyDir { path: path.clone() }),
+        );
 
         let mut folders: Vec<FolderSummary> = std::mem::take(&mut self.folders)
             .into_iter()
@@ -608,7 +698,7 @@ impl<'a> Planner<'a> {
             skipped: self.skipped,
             no_rule_extensions: self.no_rule_extensions,
             renamed: self.renamed,
-            removed_dirs: Vec::new(),
+            removed_dirs,
         };
         (plan, report)
     }
@@ -645,13 +735,22 @@ fn split_name(name: &OsStr) -> (OsString, Option<OsString>) {
     }
 }
 
-/// Whether `key` is `{stem_key} ({digits}){ext_key}`.
-fn is_suffixed(key: &str, stem_key: &str, ext_key: &str) -> bool {
-    key.strip_prefix(stem_key)
-        .and_then(|rest| rest.strip_suffix(ext_key))
-        .and_then(|rest| rest.strip_prefix(" ("))
-        .and_then(|rest| rest.strip_suffix(')'))
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+/// The key with one ` (n)` suffix removed (`a (2).jpg` → `a.jpg`), or
+/// `None` when it has no such suffix.
+fn suffix_base(key: &str) -> Option<String> {
+    let (stem, ext) = split_name(OsStr::new(key));
+    let stem = stem.to_str()?;
+    let inner = stem.strip_suffix(')')?;
+    let open = inner.rfind(" (")?;
+    let digits = &inner[open + 2..];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut base = inner[..open].to_owned();
+    if let Some(ext) = ext {
+        base.push_str(&ext.to_string_lossy());
+    }
+    Some(base)
 }
 
 #[cfg(windows)]
