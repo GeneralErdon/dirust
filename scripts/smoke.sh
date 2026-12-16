@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual end-to-end check of dirust M1 in a throwaway sandbox.
+# Manual end-to-end check of dirust (M1 safety core + M2 organize) in a throwaway sandbox.
 # Never touches your real files or your real journal.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -51,4 +51,27 @@ step "7. undo otra vez -> nothing_to_undo, exit 1"
 step "8. plan protegido (/etc) -> plan_rejected"
 sed "s#$ROOT/foto.jpg\"#/etc/hostname\"#" "$SANDBOX/plan.json" > "$SANDBOX/evil.json"
 "$BIN" --json apply "$SANDBOX/evil.json" --yes && exit 1 || echo "exit $?"
+
+# M2: organize. Files must be older than min_age (60 s) or they are in_use.
+ORG="$SANDBOX/Descargas"
+mkdir -p "$ORG"
+echo "foto" > "$ORG/vacaciones.jpg"; echo "pdf" > "$ORG/recibo.pdf"
+echo "zip" > "$ORG/backup.zip"; echo "raro" > "$ORG/-rf [x] ñ.txt"
+touch -d '2 hours ago' "$ORG"/*
+step "9. organize --dry-run (no cambia nada)"
+"$BIN" organize "$ORG" --dry-run
+step "10. organize sin --yes y sin terminal -> exit 3 con plan_file"
+OUT=$("$BIN" --json organize "$ORG" </dev/null) && exit 1 || echo "exit $?"
+PLAN=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["error"]["details"]["plan_file"])')
+echo "plan guardado: $PLAN"
+step "11. apply del plan revisado"
+"$BIN" apply "$PLAN" --yes
+find "$ORG" | sort
+step "12. organize otra vez -> 0 acciones (idempotente)"
+MOVES=$("$BIN" --json organize "$ORG" --dry-run | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["totals"]["moves"])')
+[ "$MOVES" = 0 ] || { echo "esperaba 0 movimientos, hubo $MOVES"; exit 1; }
+echo "0 movimientos"
+step "13. undo --yes"
+"$BIN" undo --yes
+find "$ORG" | sort
 echo; echo "== OK. Borra el sandbox con: rm -rf $SANDBOX"
