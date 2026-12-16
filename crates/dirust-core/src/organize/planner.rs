@@ -2,7 +2,7 @@
 //! folders with spelling reuse, collisions and duplicates. Free of side
 //! effects: it only reads the filesystem.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -398,6 +398,14 @@ impl<'a> Planner<'a> {
                     }
                 }
             }
+            // A file already planned under this name blocks the folder.
+            if self
+                .targets
+                .get(&path)
+                .is_some_and(|t| t.by_key.contains_key(&key))
+            {
+                return Err(SkipReason::TargetDirBlocked);
+            }
             create.push((path.clone(), key, OsString::from(segment)));
             path.push(segment);
             new = true;
@@ -427,7 +435,8 @@ impl<'a> Planner<'a> {
         Ok(source_hash == other_hash)
     }
 
-    /// Whether `key` is used in `folder`, on disk or by a planned move.
+    /// Whether `key` is used in `folder`: on disk, by a planned move or by a
+    /// planned new folder.
     fn is_taken(&self, folder: &Folder, key: &str) -> bool {
         let on_disk = !folder.new
             && self
@@ -440,6 +449,10 @@ impl<'a> Planner<'a> {
                 .targets
                 .get(&folder.path)
                 .is_some_and(|t| t.by_key.contains_key(key))
+            || self
+                .new_dirs
+                .get(&folder.path)
+                .is_some_and(|d| d.contains_key(key))
     }
 
     /// The target path, and whether it got a ` (n)` suffix.
@@ -598,13 +611,21 @@ impl<'a> Planner<'a> {
     /// lies inside it. Never the root, `dest`, or an ancestor of `dest`.
     fn removable_dirs(&self, dirs: &[ScannedDir]) -> Vec<PathBuf> {
         let mut moved_out: HashMap<&Path, usize> = HashMap::new();
-        let mut anchors: Vec<&Path> = self.create_order.iter().map(PathBuf::as_path).collect();
+        // Every anchor (created folder, move target folder) and all its
+        // ancestors: none of them may be removed. Shared ancestors are
+        // inserted once, so this is linear in the number of distinct paths.
+        let mut anchored: HashSet<&Path> = HashSet::new();
+        for path in &self.create_order {
+            anchor_with_ancestors(path, &mut anchored);
+        }
         for action in &self.moves {
             if let Action::Move { from, to, .. } = action {
                 if let Some(parent) = from.parent() {
                     *moved_out.entry(parent).or_default() += 1;
                 }
-                anchors.extend(to.parent());
+                if let Some(parent) = to.parent() {
+                    anchor_with_ancestors(parent, &mut anchored);
+                }
             }
         }
         let mut order: Vec<&ScannedDir> = dirs.iter().collect();
@@ -614,23 +635,21 @@ impl<'a> Planner<'a> {
                 .cmp(&depth(a))
                 .then_with(|| a.path.as_os_str().cmp(b.path.as_os_str()))
         });
+        let mut removed_children: HashMap<&Path, usize> = HashMap::new();
         let mut removable: Vec<PathBuf> = Vec::new();
         for dir in order {
             let path = dir.path.as_path();
-            if path == self.source || is_within(self.dest, path) {
+            if path == self.source || is_within(self.dest, path) || anchored.contains(path) {
                 continue;
             }
-            if anchors.iter().any(|a| is_within(a, path)) {
-                continue;
-            }
-            let removed_children = removable
-                .iter()
-                .filter(|r| r.parent() == Some(path))
-                .count();
+            let children = removed_children.get(path).copied().unwrap_or(0);
             let moved = moved_out.get(path).copied().unwrap_or(0);
             // Only folders our moves empty: one that was already empty (0 == 0)
             // is the user's structure and stays.
-            if dir.entries > 0 && dir.entries == moved + removed_children {
+            if dir.entries > 0 && dir.entries == moved + children {
+                if let Some(parent) = path.parent() {
+                    *removed_children.entry(parent).or_default() += 1;
+                }
                 removable.push(path.to_path_buf());
             }
         }
@@ -734,6 +753,16 @@ fn split_name(name: &OsStr) -> (OsString, Option<OsString>) {
             (stem.to_os_string(), Some(dotted))
         }
         _ => (name.to_os_string(), None),
+    }
+}
+
+/// Insert `path` and its ancestors, stopping at the first one already in
+/// the set (its ancestors are there too).
+fn anchor_with_ancestors<'p>(path: &'p Path, anchored: &mut HashSet<&'p Path>) {
+    for ancestor in path.ancestors() {
+        if !anchored.insert(ancestor) {
+            break;
+        }
     }
 }
 

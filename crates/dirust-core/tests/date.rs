@@ -108,17 +108,36 @@ fn truncated_or_garbage_media_falls_back() {
 }
 
 #[test]
-fn documents_use_filesystem_times() {
+fn documents_use_the_earlier_filesystem_time() {
+    // A restored or copied file keeps its old mtime but gets a new birth
+    // time: the earlier of the two is the file's real date.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.pdf");
     write_old(&path, b"%PDF-1.4");
+    assert_eq!(
+        eff(&path, Category::Document),
+        Some((date(2001, 9, 9), DateSource::Modified))
+    );
+}
+
+#[test]
+fn birth_time_wins_when_it_is_earlier() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.pdf");
+    fs::write(&path, b"%PDF-1.4").unwrap();
     let meta = fs::metadata(&path).unwrap();
+    let Ok(created) = meta.created() else {
+        return; // no birth time on this filesystem
+    };
+    // mtime in the future-but-valid window is later than birth time.
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(created + Duration::from_secs(3600 * 20))
+        .unwrap();
     let (_, source) = eff(&path, Category::Document).unwrap();
-    if meta.created().is_ok() {
-        assert_eq!(source, DateSource::Created);
-    } else {
-        assert_eq!(source, DateSource::Modified);
-    }
+    assert_eq!(source, DateSource::Created);
 }
 
 #[test]

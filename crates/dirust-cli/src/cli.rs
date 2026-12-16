@@ -34,8 +34,9 @@ Examples:
   dirust organize ~/Downloads -t by-date -R   by year/month, subfolders too
   dirust organize ~/Pictures -t photos-trip --set event=Rome --dry-run
 
-For AI agents and scripts (never blocks, never applies without --yes):
-  dirust organize DIR --json
+For AI agents and scripts (never applies without --yes; --no-input never waits,
+even when a terminal is attached):
+  dirust organize DIR --json --no-input
       exit 3 with a compact summary and error.details.plan_file
   dirust apply PLAN_FILE --yes --json
       applies exactly the reviewed plan (re-validated first)

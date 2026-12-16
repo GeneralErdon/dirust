@@ -333,3 +333,12 @@ All in `dirust-core`, no printing: config load/save, template parse/validate/ren
 - **Brace errors.** Unbalanced braces in a path pattern use the issue code `syntax`.
 - **Empty extension.** `{ext}` for a file with no extension renders as `_`.
 - **Folder removal.** A folder that is an ancestor of anything the plan creates or moves into is never removed.
+
+## 16. Amendments from the M2 audit and final review (2026-12-16)
+
+- **Effective date.** The media date (EXIF, video) wins when valid. Otherwise the **earlier** valid one of birth time and modification time is used (ties: birth time). Copies, unzips and backup restores keep the mtime but get a new birth time; preferring birth time filed them in the current month for good.
+- **Special folders in the summary.** Special folders take the 50 `folders` places first; they no longer bypass the cap, so the JSON never grows with file count (§3). The rest are counted in `folders_truncated`.
+- **Already-empty folders.** `-R` removes only folders that its own moves empty; a folder that was empty before is kept.
+- **Path length.** A target is skipped as `path_too_long` when it, or a temp name in its folder, would not fit `PATH_MAX` (which counts the trailing NUL).
+- **Booleans.** Config booleans accept any case (`true`, `TRUE`).
+- **Agents.** The documented agent flow passes `--no-input`, so it never waits even when the harness attaches a terminal.

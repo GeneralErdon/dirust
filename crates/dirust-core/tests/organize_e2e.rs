@@ -339,3 +339,61 @@ fn plans_20k_files_quickly() {
     eprintln!("planned {} actions in {elapsed:?}", p.actions.len());
     assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }
+
+#[test]
+#[ignore = "performance check; run with --release -- --ignored"]
+fn plans_many_folders_recursive_quickly() {
+    let w = world();
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    for d in 0..4000 {
+        let dir = w.src.join(format!("d{d}"));
+        fs::create_dir(&dir).unwrap();
+        for i in 0..15 {
+            let path = dir.join(format!("d{d}-f{i}.txt"));
+            let file = fs::File::create(&path).unwrap();
+            file.set_modified(old).unwrap();
+        }
+    }
+    let started = Instant::now();
+    let (p, report) = plan(&w.req("by-type", true));
+    let elapsed = started.elapsed();
+    eprintln!("planned {} actions in {elapsed:?}", p.actions.len());
+    assert_eq!(report.removed_dirs.len(), 4000);
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn planned_file_and_planned_folder_never_claim_one_path() {
+    for jpg in ["a.jpg", "z.jpg"] {
+        let mut w = world();
+        let template = w.base.join("mixed.toml");
+        fs::write(
+            &template,
+            "name = \"mixed\"\n[[rules]]\nmatch = { extensions = [\"jpg\"] }\npath = \"Photos/sub\"\n[fallback]\npath = \"Photos\"\n",
+        )
+        .unwrap();
+        old_file(&w.src.join("sub"), b"plain file");
+        old_file(&w.src.join(jpg), b"jpeg");
+        let (p, report) = plan(&w.req(template.to_str().unwrap(), false));
+        let r = w.apply(&p);
+        assert_eq!(r.status, OperationStatus::Completed, "{jpg}: {r:#?}");
+        // One of the two is held back, never both planned into a clash.
+        assert_eq!(
+            report
+                .skipped
+                .iter()
+                .filter(|s| s.reason == SkipReason::TargetDirBlocked)
+                .count()
+                + moves_count(&p),
+            2,
+            "{jpg}"
+        );
+    }
+}
+
+fn moves_count(p: &Plan) -> usize {
+    p.actions
+        .iter()
+        .filter(|a| matches!(a, Action::Move { .. }))
+        .count()
+}

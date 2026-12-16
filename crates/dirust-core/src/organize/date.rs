@@ -85,8 +85,9 @@ pub fn pick_date(
     })
 }
 
-/// Effective date of `file` in time zone `tz`, or `None` when no source
-/// gives a valid date.
+/// Effective date of `file` in time zone `tz`: the media date when valid,
+/// else the earlier valid one of birth and modification time; `None` when
+/// no source gives a valid date.
 pub fn effective_date(
     file: &ScannedFile,
     category: Category,
@@ -104,12 +105,21 @@ pub fn effective_date(
         Category::Video => Some((video_date(file, tz), DateSource::Video)),
         _ => None,
     };
-    let fs_dates = [
-        (civil(file.meta.created()), DateSource::Created),
-        (civil(file.meta.modified()), DateSource::Modified),
-    ];
-    let candidates: Vec<_> = media.into_iter().chain(fs_dates).collect();
-    pick_date(&candidates, today)
+    if let Some(found) = media.and_then(|m| pick_date(&[m], today)) {
+        return Some(found);
+    }
+    // Copies, unzips and backup restores keep the modification time but get
+    // a new birth time, so the earlier valid one of the two is the file's
+    // real date (ties go to birth time).
+    let created = pick_date(&[(civil(file.meta.created()), DateSource::Created)], today);
+    let modified = pick_date(
+        &[(civil(file.meta.modified()), DateSource::Modified)],
+        today,
+    );
+    match (created, modified) {
+        (Some(c), Some(m)) => Some(if m.0 < c.0 { m } else { c }),
+        (c, m) => c.or(m),
+    }
 }
 
 fn open_source(file: &ScannedFile) -> Option<MediaSource<BoundedReader<std::fs::File>>> {

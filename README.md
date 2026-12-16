@@ -100,11 +100,12 @@ terminal.
 
 ## Using dirust from an AI agent
 
-dirust never blocks and never applies a change without `--yes`, so an agent
-can plan, show the plan to the user and apply exactly what was reviewed:
+dirust never applies a change without `--yes`, and with `--no-input` it never
+waits for an answer (without a terminal it never does anyway). So an agent can
+plan, show the plan to the user and apply exactly what was reviewed:
 
 ```sh
-dirust organize ~/Downloads --json
+dirust organize ~/Downloads --json --no-input
 # exit 3, error.code "confirmation_required", error.details = summary + plan_file
 dirust apply <plan_file> --yes --json
 # applies that exact plan (re-validated first); exit 0 when done
