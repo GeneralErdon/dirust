@@ -11,6 +11,7 @@ pub mod execute;
 pub mod fsops;
 pub mod journal;
 pub mod names;
+pub mod organize;
 pub mod pathcodec;
 pub mod paths;
 pub mod plan;
