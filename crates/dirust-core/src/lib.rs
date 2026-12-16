@@ -15,4 +15,5 @@ pub mod paths;
 pub mod plan;
 pub mod progress;
 pub mod session;
+pub mod template;
 pub mod undo;
