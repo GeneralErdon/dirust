@@ -364,11 +364,17 @@ fn recursive_reports_sources_and_removed_dirs() {
 #[test]
 fn many_special_folders_keep_json_compact() {
     let env = Env::new();
+    // The trailing dot is trimmed by sanitization, so every folder is
+    // special; the names stay valid on every OS.
     for i in 0..300 {
-        env.file(&format!("a:{i}.txt"), b"x");
+        env.file(&format!("a{i}.txt"), b"x");
     }
     let template = env.base.join("stem.toml");
-    fs::write(&template, "name = \"stem\"\n[[rules]]\npath = \"{stem}\"\n").unwrap();
+    fs::write(
+        &template,
+        "name = \"stem\"\n[[rules]]\npath = \"{stem}.\"\n",
+    )
+    .unwrap();
     let out = organize(&env)
         .arg("--dry-run")
         .arg("-t")
