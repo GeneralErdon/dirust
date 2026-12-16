@@ -321,3 +321,15 @@ All in `dirust-core`, no printing: config load/save, template parse/validate/ren
 - The extension table beyond the installers listed; text layout of the human preview.
 - Module layout inside `dirust-core`, following M1's focused-file style.
 - How the saved-plan store names files and prunes old ones.
+
+## 15. Amendments from the plan audit (2026-12-16)
+
+- **Project roots.** If the source directory itself contains a §7.2 opaque marker (`Cargo.toml`, `.git`, …), `organize` refuses with `root_is_project` (exit 1). Otherwise a non-`-R` run would move a project's top-level files out of it.
+- **New error code `already_exists`** (exit 1) for `template new` on an existing name. An invalid template name is `usage_error`. A missing source is M1's `not_found`.
+- **Interactive approval.** "Interactive" keeps M1's meaning (stdin and stdout are TTYs, no `--no-input`), so the y/N prompt still appears under `--json` in a terminal. Only `auto_approve` is ignored under `--json`.
+- **Dry runs validate.** `--dry-run` and `--plan-out` also run M1 validation, so a preview never shows a plan that applying would reject.
+- **Protected paths.** Scans skip protected paths such as `~/Library` and dirust's own dirs, counted as `opaque_dir`.
+- **Pruning.** Saved plans older than 7 days are pruned at the start of every `organize`.
+- **Brace errors.** Unbalanced braces in a path pattern use the issue code `syntax`.
+- **Empty extension.** `{ext}` for a file with no extension renders as `_`.
+- **Folder removal.** A folder that is an ancestor of anything the plan creates or moves into is never removed.
