@@ -362,6 +362,7 @@ fn dest_given_as_a_symlink_is_resolved_once() {
 
 /// Nested folders of 200-byte names under `base` until the path has about
 /// `len` bytes.
+#[cfg(target_os = "linux")]
 fn deep_dir(base: &Path, len: usize) -> PathBuf {
     let mut p = base.to_path_buf();
     while p.as_os_str().len() + 201 < len {
@@ -375,7 +376,9 @@ fn deep_dir(base: &Path, len: usize) -> PathBuf {
     p
 }
 
+// Linux only: macOS PATH_MAX is 1024, so these paths cannot exist there.
 #[test]
+#[cfg(target_os = "linux")]
 fn source_file_at_a_4000_byte_path_moves_and_undoes() {
     let mut w = W::new();
     let deep = deep_dir(&w.src, 4000);
@@ -395,6 +398,7 @@ fn source_file_at_a_4000_byte_path_moves_and_undoes() {
 /// counts the NUL). The planner must skip it as `path_too_long` instead of
 /// producing a plan that fails at apply (spec §7.5).
 #[test]
+#[cfg(target_os = "linux")]
 fn target_of_4096_bytes_is_skipped_not_failed_at_apply() {
     // The dest folder itself (total - 13 bytes) must be creatable: <= 4095.
     for total in [4095usize, 4096, 4097, 4103] {

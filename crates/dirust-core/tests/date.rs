@@ -114,10 +114,15 @@ fn documents_use_the_earlier_filesystem_time() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.pdf");
     write_old(&path, b"%PDF-1.4");
-    assert_eq!(
-        eff(&path, Category::Document),
-        Some((date(2001, 9, 9), DateSource::Modified))
-    );
+    let (day, source) = eff(&path, Category::Document).unwrap();
+    assert_eq!(day, date(2001, 9, 9));
+    // macOS pulls the birth time back to an earlier mtime, so there the tie
+    // goes to birth time; elsewhere the mtime wins.
+    if cfg!(target_os = "macos") {
+        assert!(matches!(source, DateSource::Created | DateSource::Modified));
+    } else {
+        assert_eq!(source, DateSource::Modified);
+    }
 }
 
 #[test]

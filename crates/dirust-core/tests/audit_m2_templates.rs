@@ -393,7 +393,11 @@ fn ten_megabyte_template_text_is_handled_quickly() {
     let many_rules = "[[rules]]\npath = \"{category}/{year}\"\n".repeat(300_000);
     let text = format!("name = \"r\"\n{many_rules}");
     assert!(text.len() > 10_000_000);
-    within(5, "parse_template(300k rules)", move || {
+    // Linear, but 300k rules in a debug build on a slow CI runner can pass
+    // 5 s; the bound is there to catch hangs. (Real template files are capped
+    // at 1 MiB before parsing.)
+    let bound = if cfg!(debug_assertions) { 20 } else { 5 };
+    within(bound, "parse_template(300k rules)", move || {
         let _ = parse_template(&text);
     });
 }

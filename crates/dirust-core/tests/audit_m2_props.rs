@@ -205,7 +205,14 @@ impl Fx {
         fs::create_dir_all(&dest).unwrap();
         for f in &case.files {
             let name = OsStr::from_bytes(&f.name);
-            if f.name.is_empty() || f.name == b"." || f.name == b".." || f.name.contains(&b'/') {
+            // APFS refuses names that are not UTF-8 (EILSEQ).
+            let unsupported = cfg!(target_os = "macos") && std::str::from_utf8(&f.name).is_err();
+            if unsupported
+                || f.name.is_empty()
+                || f.name == b"."
+                || f.name == b".."
+                || f.name.contains(&b'/')
+            {
                 continue;
             }
             let dir = src.join(DIRS[f.dir]);
