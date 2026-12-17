@@ -1,6 +1,8 @@
 //! Shared helpers for integration tests.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+pub mod media;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -137,4 +139,24 @@ pub fn snapshot(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>, i64)> {
     walk(root, root, &mut out);
     out.sort();
     out
+}
+
+/// Set a file's mtime to one hour ago, so `min_age` never flags it.
+pub fn touch_old(path: &Path) {
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+/// Write `content` to `path` (creating parents) and age it with [`touch_old`].
+pub fn old_file(path: &Path, content: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+    touch_old(path);
 }

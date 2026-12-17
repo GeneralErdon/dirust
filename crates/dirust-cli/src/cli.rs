@@ -28,9 +28,138 @@ pub struct Cli {
     pub command: Command,
 }
 
+const ORGANIZE_HELP: &str = "\
+Examples:
+  dirust organize ~/Downloads                 preview, then ask y/N
+  dirust organize ~/Downloads -t by-date -R   by year/month, subfolders too
+  dirust organize ~/Pictures -t photos-trip --set event=Rome --dry-run
+
+For AI agents and scripts (never applies without --yes; --no-input never waits,
+even when a terminal is attached):
+  dirust organize DIR --json --no-input
+      exit 3 with a compact summary and error.details.plan_file
+  dirust apply PLAN_FILE --yes --json
+      applies exactly the reviewed plan (re-validated first)
+  --detail adds the full action list to the JSON.";
+
+const TEMPLATE_HELP: &str = "\
+Examples:
+  dirust template list
+  dirust template show by-date
+  dirust template new trips --from photos-trip   then edit the printed path
+  dirust template validate ./my-template.toml
+  dirust organize ~/Pictures -t trips --set event=Rome --dry-run";
+
+const CONFIG_HELP: &str = "\
+Keys: default_template, folder_language, default_dest, include_hidden,
+      min_age_secs, list_threshold, exclude, auto_approve
+
+Examples:
+  dirust config get folder_language
+  dirust config set folder_language es
+  dirust config set default_template by-date
+  dirust config path
+
+auto_approve applies only when a person runs dirust in a terminal; it can be
+enabled only from a terminal, never under --json or --no-input.";
+
+/// `dirust template …`.
+#[derive(Subcommand, Debug)]
+pub enum TemplateCmd {
+    /// List built-in and user templates.
+    List,
+    /// Print a template's TOML.
+    Show {
+        /// Template name or path to a .toml file.
+        name: String,
+    },
+    /// Create a user template (a skeleton, or a copy of --from).
+    New {
+        /// Name of the new template (letters, digits, `-`, `_`).
+        name: String,
+        /// Template to copy.
+        #[arg(long, value_name = "NAME|FILE")]
+        from: Option<String>,
+    },
+    /// Check a template and report every issue.
+    Validate {
+        /// Template name or path to a .toml file.
+        target: String,
+    },
+    /// Print the user template folder.
+    Path,
+}
+
+/// `dirust config …`.
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    /// Print the effective value of a key.
+    Get {
+        /// Config key.
+        key: String,
+    },
+    /// Validate and store a value (comments in the file are kept).
+    Set {
+        /// Config key.
+        key: String,
+        /// New value (lists: comma-separated).
+        value: String,
+    },
+    /// Print the config file path.
+    Path,
+}
+
 /// Subcommands.
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Manage organize templates.
+    #[command(after_help = TEMPLATE_HELP)]
+    Template {
+        #[command(subcommand)]
+        action: TemplateCmd,
+    },
+    /// Read or change settings.
+    #[command(after_help = CONFIG_HELP)]
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
+    /// Sort a folder's files into subfolders using a template.
+    #[command(after_help = ORGANIZE_HELP)]
+    Organize {
+        /// Folder to organize.
+        dir: PathBuf,
+        /// Template name or path to a .toml file (default: config `default_template`).
+        #[arg(short, long, value_name = "NAME|FILE")]
+        template: Option<String>,
+        /// Existing folder to organize into (default: config `default_dest`, else DIR).
+        #[arg(long, value_name = "DIR")]
+        dest: Option<PathBuf>,
+        /// Template variable, KEY=VALUE (repeatable).
+        #[arg(long = "set", value_name = "KEY=VALUE")]
+        set: Vec<String>,
+        /// Also organize files in subfolders.
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Skip entries whose name matches GLOB (repeatable; adds to config `exclude`).
+        #[arg(long, value_name = "GLOB")]
+        exclude: Vec<String>,
+        /// Language of folder and month names (default: config `folder_language`).
+        #[arg(long, value_name = "LANG", value_parser = ["en", "es"])]
+        folder_lang: Option<String>,
+        /// Show the plan without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Write the full plan to FILE instead of applying it.
+        #[arg(long, value_name = "FILE")]
+        plan_out: Option<PathBuf>,
+        /// Include every action in the JSON output.
+        #[arg(long)]
+        detail: bool,
+        /// Approve without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Apply a plan file (re-validated before anything changes).
     Apply {
         /// Plan JSON written by `--plan-out`.
@@ -65,12 +194,25 @@ impl Command {
     /// Name used in the JSON envelope.
     pub fn name(&self) -> &'static str {
         match self {
+            Command::Organize { .. } => "organize",
             Command::Apply { .. } => "apply",
             Command::History { .. } => "history",
             Command::Undo { .. } => "undo",
+            Command::Template { action } => match action {
+                TemplateCmd::List => "template list",
+                TemplateCmd::Show { .. } => "template show",
+                TemplateCmd::New { .. } => "template new",
+                TemplateCmd::Validate { .. } => "template validate",
+                TemplateCmd::Path => "template path",
+            },
+            Command::Config { action } => match action {
+                ConfigCmd::Get { .. } => "config get",
+                ConfigCmd::Set { .. } => "config set",
+                ConfigCmd::Path => "config path",
+            },
         }
     }
 }
 
 /// Subcommand names, to label usage errors.
-pub const COMMAND_NAMES: &[&str] = &["apply", "history", "undo"];
+pub const COMMAND_NAMES: &[&str] = &["organize", "apply", "history", "undo", "template", "config"];

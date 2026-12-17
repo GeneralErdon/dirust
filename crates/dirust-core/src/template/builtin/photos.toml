@@ -1,0 +1,9 @@
+name = "photos"
+description = "Photos and videos by year and month; other files stay where they are"
+
+[[rules]]
+match = { category = ["image", "video"] }
+path = "{year}/{month:02}-{month_name}"
+
+[fallback]
+action = "skip"

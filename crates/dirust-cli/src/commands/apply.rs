@@ -22,8 +22,18 @@ pub fn run(ctx: &Ctx, plan_path: &Path, yes: bool) -> Result<Success, CliError> 
 
 /// Read at most `MAX_PLAN_BYTES` (works for pipes and process substitution too).
 fn read_plan(plan_path: &Path) -> Result<String, CliError> {
-    let file = std::fs::File::open(plan_path)
-        .map_err(|e| CliError::io("cannot read plan", plan_path, &e))?;
+    let file = dirust_core::fsops::open_regular(plan_path).map_err(|e| {
+        // M1 contract: a directory is an I/O error; a device, FIFO or socket
+        // is not a plan.
+        if e.kind() == std::io::ErrorKind::InvalidInput && !plan_path.is_dir() {
+            CliError::new(
+                ErrorCode::InvalidPlan,
+                format!("plan {} is not a regular file", plan_path.display()),
+            )
+        } else {
+            CliError::io("cannot read plan", plan_path, &e)
+        }
+    })?;
     let mut bytes = Vec::new();
     file.take(MAX_PLAN_BYTES + 1)
         .read_to_end(&mut bytes)

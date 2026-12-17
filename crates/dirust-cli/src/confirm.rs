@@ -5,8 +5,6 @@ use std::io::{self, BufRead, IsTerminal, Write};
 
 use dirust_core::plan::Plan;
 
-use crate::output::human_plan;
-
 /// Result of asking for approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
@@ -18,30 +16,58 @@ pub enum Approval {
     NeedsConfirmation,
 }
 
-/// Approve `plan`: `--yes` for non-destructive plans, otherwise ask on the
-/// terminal. Prompt and summary go to stderr so stdout stays clean.
-pub fn approve(plan: &Plan, yes: bool, no_input: bool) -> Approval {
+/// What may approve a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalOpts {
+    /// `--yes` was given.
+    pub yes: bool,
+    /// `--no-input` was given.
+    pub no_input: bool,
+    /// `--json` was given (`auto_approve` is then ignored).
+    pub json: bool,
+    /// The config's `auto_approve`.
+    pub auto_approve: bool,
+}
+
+/// A person can be asked: stdin and stdout are terminals and `--no-input`
+/// is not set.
+pub fn interactive(no_input: bool) -> bool {
+    !no_input && io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// Approve `plan`. Order: destructive plans never; `--yes`; nobody to ask;
+/// `auto_approve` (interactive and not `--json` only); otherwise print
+/// `preview` and ask y/N on stderr, so stdout stays clean.
+pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
     if plan.is_destructive() {
         return Approval::NeedsConfirmation;
     }
-    if yes {
+    if opts.yes {
         return Approval::Approved;
     }
-    if no_input || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !interactive(opts.no_input) {
         return Approval::NeedsConfirmation;
     }
-    let mut err = io::stderr().lock();
-    let _ = write!(
-        err,
-        "{}Apply {} action(s)? [y/N] ",
-        human_plan(plan),
+    if opts.auto_approve && !opts.json {
+        return Approval::Approved;
+    }
+    if ask(&format!(
+        "{preview}Apply {} action(s)? [y/N] ",
         plan.actions.len()
-    );
+    )) {
+        Approval::Approved
+    } else {
+        Approval::Declined
+    }
+}
+
+/// Print `prompt` on stderr and read a yes/no answer (default no).
+pub fn ask(prompt: &str) -> bool {
+    let mut err = io::stderr().lock();
+    let _ = write!(err, "{prompt}");
     let _ = err.flush();
     drop(err);
     let mut answer = String::new();
-    match io::stdin().lock().read_line(&mut answer) {
-        Ok(_) if matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") => Approval::Approved,
-        _ => Approval::Declined,
-    }
+    io::stdin().lock().read_line(&mut answer).is_ok()
+        && matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }

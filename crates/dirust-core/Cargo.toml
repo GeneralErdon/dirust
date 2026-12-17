@@ -18,6 +18,13 @@ directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+globset.workspace = true
+jiff.workspace = true
+nom-exif.workspace = true
+unicode-normalization.workspace = true
+rayon.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true
@@ -33,6 +40,7 @@ rusqlite.workspace = true
 blake3.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
+jiff.workspace = true
 
 [[test]]
 name = "fs_mover"

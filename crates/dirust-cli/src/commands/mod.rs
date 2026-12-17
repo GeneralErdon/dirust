@@ -3,6 +3,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use dirust_core::config::Config;
 use dirust_core::execute::validate::validate;
 use dirust_core::execute::{ActionOutcome, ApplyContext, ApplyReport, apply};
 use dirust_core::fsops::RealFs;
@@ -14,12 +15,15 @@ use dirust_core::session::Session;
 use serde_json::{Value, json};
 
 use crate::cli::Command;
-use crate::confirm::{Approval, approve};
+use crate::confirm::{Approval, ApprovalOpts, approve};
 use crate::exit::ExitStatus;
-use crate::output::{CliError, ErrorCode, Success, describe, print_stderr};
+use crate::output::{CliError, ErrorCode, Success, describe, human_plan, print_stderr};
 
 pub mod apply;
+pub mod config;
 pub mod history;
+pub mod organize;
+pub mod template;
 pub mod undo;
 
 /// Global options every command sees.
@@ -32,6 +36,34 @@ pub struct Ctx {
 /// Run one subcommand.
 pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
     match command {
+        Command::Organize {
+            dir,
+            template,
+            dest,
+            set,
+            recursive,
+            exclude,
+            folder_lang,
+            dry_run,
+            plan_out,
+            detail,
+            yes,
+        } => organize::run(
+            ctx,
+            &organize::Args {
+                dir,
+                template: template.as_deref(),
+                dest: dest.as_deref(),
+                set,
+                recursive: *recursive,
+                exclude,
+                folder_lang: folder_lang.as_deref(),
+                dry_run: *dry_run,
+                plan_out: plan_out.as_deref(),
+                detail: *detail,
+                yes: *yes,
+            },
+        ),
         Command::Apply { plan, yes } => apply::run(ctx, plan, *yes),
         Command::History { limit } => history::run(*limit),
         Command::Undo {
@@ -40,20 +72,42 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
             plan_out,
             yes,
         } => undo::run(ctx, *id, *dry_run, plan_out.as_deref(), *yes),
+        Command::Template { action } => template::run(action),
+        Command::Config { action } => config::run(ctx, action),
     }
 }
 
-/// Standard dirs and the protected set for this user.
+/// Standard dirs, the protected set and the config for this user.
+///
+/// Only commands that change files (`apply`, `undo`, `organize`) build it:
+/// `history`, `config` and `template` never load the config, so a broken
+/// config can still be inspected and repaired with dirust.
 pub struct Engine {
     pub dirs: AppDirs,
     pub protected: ProtectedPaths,
+    pub config: Config,
 }
 
 impl Engine {
     pub fn discover() -> Result<Engine, CliError> {
         let dirs = AppDirs::discover()?;
         let protected = ProtectedPaths::new(&home_dir()?, &dirs);
-        Ok(Engine { dirs, protected })
+        let config = dirust_core::config::load(&dirust_core::config::config_path(&dirs))?;
+        Ok(Engine {
+            dirs,
+            protected,
+            config,
+        })
+    }
+
+    /// Approval options for this run.
+    pub fn approval(&self, ctx: &Ctx, yes: bool) -> ApprovalOpts {
+        ApprovalOpts {
+            yes,
+            no_input: ctx.no_input,
+            json: ctx.json,
+            auto_approve: self.config.auto_approve,
+        }
     }
 
     /// Lock → journal → reconcile. Tells the user about reconciled actions.
@@ -107,7 +161,7 @@ pub fn approve_and_apply(
     yes: bool,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
-    match approve(plan, yes, ctx.no_input) {
+    match approve(plan, &human_plan(plan), engine.approval(ctx, yes)) {
         Approval::Approved => {}
         Approval::NeedsConfirmation => {
             return Err(CliError::new(
@@ -116,14 +170,27 @@ pub fn approve_and_apply(
             )
             .with_details(json!({ "summary": plan.summary() })));
         }
-        Approval::Declined => {
-            return Err(CliError::new(
-                ErrorCode::ConfirmationRequired,
-                "not approved; nothing was applied",
-            ));
-        }
+        Approval::Declined => return Err(declined()),
     }
+    let report = apply_approved(ctx, engine, session, plan)?;
+    Ok(render_report(plan, &report, session))
+}
 
+/// The error for a plan the user said no to.
+pub fn declined() -> CliError {
+    CliError::new(
+        ErrorCode::ConfirmationRequired,
+        "not approved; nothing was applied",
+    )
+}
+
+/// Apply an approved plan with progress on stderr and Ctrl+C cancellation.
+pub fn apply_approved(
+    ctx: &Ctx,
+    engine: &Engine,
+    session: &mut Session,
+    plan: &Plan,
+) -> Result<ApplyReport, CliError> {
     // Installed only now: before this point, Ctrl+C simply ends the process.
     let cancel = CancelToken::default();
     let handler_token = cancel.clone();
@@ -139,7 +206,7 @@ pub fn approve_and_apply(
     } else {
         &Silent
     };
-    let report = apply(
+    Ok(apply(
         plan,
         ApplyContext {
             fs: &RealFs,
@@ -148,24 +215,21 @@ pub fn approve_and_apply(
             progress,
             cancel: &cancel,
         },
-    )?;
-    Ok(render_report(plan, &report, session))
+    )?)
 }
 
-fn render_report(plan: &Plan, report: &ApplyReport, session: &Session) -> Success {
-    let exit = match report.status {
+/// Exit status for a finished apply (M1 mapping).
+pub fn report_exit(report: &ApplyReport) -> ExitStatus {
+    match report.status {
         OperationStatus::Completed => ExitStatus::Success,
         OperationStatus::Partial | OperationStatus::Cancelled => ExitStatus::Partial,
         OperationStatus::Stopped | OperationStatus::Running => ExitStatus::Error,
-    };
-    let mut data = serde_json::to_value(report).unwrap_or(Value::Null);
-    if let Value::Object(map) = &mut data {
-        map.insert(
-            "reconciled".to_owned(),
-            serde_json::to_value(session.reconciled()).unwrap_or(Value::Null),
-        );
     }
+}
 
+/// Counts of an apply report: (done, unchanged, skipped, failed) and a line
+/// per problem.
+pub fn outcome_counts(plan: &Plan, report: &ApplyReport) -> ([usize; 4], String) {
     let (mut done, mut unchanged, mut skipped, mut failed) = (0, 0, 0, 0);
     let mut problems = String::new();
     for outcome in &report.outcomes {
@@ -186,6 +250,20 @@ fn render_report(plan: &Plan, report: &ApplyReport, session: &Session) -> Succes
             }
         }
     }
+    ([done, unchanged, skipped, failed], problems)
+}
+
+fn render_report(plan: &Plan, report: &ApplyReport, session: &Session) -> Success {
+    let exit = report_exit(report);
+    let mut data = serde_json::to_value(report).unwrap_or(Value::Null);
+    if let Value::Object(map) = &mut data {
+        map.insert(
+            "reconciled".to_owned(),
+            serde_json::to_value(session.reconciled()).unwrap_or(Value::Null),
+        );
+    }
+
+    let ([done, unchanged, skipped, failed], problems) = outcome_counts(plan, report);
     let human = format!(
         "operation #{}: {}\n  done {done} · unchanged {unchanged} · skipped {skipped} · failed {failed}\n{problems}",
         report.operation.0,

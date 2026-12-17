@@ -1,0 +1,17 @@
+name = "photos-trip"
+description = "Trip photos and videos: year / event / month (needs --set event=NAME)"
+
+[vars.event]
+prompt = "Trip or event name"
+required = true
+
+[[rules]]
+match = { category = "image" }
+path = "{year}/{event}/{month:02}-{month_name}"
+
+[[rules]]
+match = { category = "video" }
+path = "{year}/{event}/{category.video}"
+
+[fallback]
+action = "skip"

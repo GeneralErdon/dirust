@@ -5,12 +5,18 @@
 //! Tauri) can render them.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod classify;
+pub mod config;
 pub mod execute;
 pub mod fsops;
 pub mod journal;
+pub mod names;
+pub mod organize;
 pub mod pathcodec;
 pub mod paths;
 pub mod plan;
+pub mod plan_store;
 pub mod progress;
 pub mod session;
+pub mod template;
 pub mod undo;
