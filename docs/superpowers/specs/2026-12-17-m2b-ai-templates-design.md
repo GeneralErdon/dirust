@@ -517,3 +517,14 @@ A pin is keyed by the exact absolute path the move produced, in the same encodin
 10. **Visibility.** `assigned` report with skips, folders receiving assignments marked `special`, and no auto-approve for plans with assignments (§8.6).
 11. **Leftovers.** Byte cap, `no_date` included, fallback note (§7).
 12. **Hand placements.** They are remembered in the journal and respected by later runs (§9). This was decided with the user after both reviews raised the issue.
+
+## 16. Amendments from the plan audit (2026-12-18)
+
+The full list of rulings is in `docs/superpowers/plans/2026-12-18-m2b-ai-templates.md` under "Rulings taken while planning". These change what this document says:
+
+1. **Date captures are fixed width.** `{year:d4}`; `{month:d1|d2}`; `{day:d1|d2}`. `{month:d}` is no longer allowed, because a range check at capture close needs a fixed start for the matcher's failure memo to be sound.
+2. **A new plan action, `Pin { path, stamp }`.** It pins an assigned file that already sits in its assigned folder, without moving it. It has no inverse; undo removes the operation's pins.
+3. **Unsafe-name checks run on the sanitized segment.** They cover every segment built from the file name (`{stem}` and `{ext}` as well as captures), and every assignment segment. They include the `.sln` project rule. Location checks look only at existing levels strictly below `dest`.
+4. **A pre-v2 journal opened read-only has no pins.** Stale pins are deleted only on a definite mismatch, and only under the running plan's roots.
+5. **Shape patterns use `{wK:a}` for words.** A pattern over the §6.1 limits is omitted. `shape_generic`/`pattern_generic` serve `--no-examples`.
+6. **Pins can be lost on HFS+ or after a folder case rename.** That is a safe failure: the file is organized again. §9.3's "on every OS" is softened accordingly.
