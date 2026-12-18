@@ -112,13 +112,13 @@ pub(super) fn plan(
     Ok(planner.finish(&scanned.dirs))
 }
 
-enum DirError {
+pub(crate) enum DirError {
     Missing,
     NotADir,
     Io(io::Error),
 }
 
-fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
+pub(crate) fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
     let resolved = fs.canonicalize(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             DirError::Missing

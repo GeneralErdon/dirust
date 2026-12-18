@@ -17,6 +17,7 @@ pub mod paths;
 pub mod pins;
 pub mod plan;
 pub mod plan_store;
+pub mod profile;
 pub mod progress;
 pub mod session;
 pub mod template;

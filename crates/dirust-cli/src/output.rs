@@ -331,6 +331,8 @@ impl From<OrganizeError> for CliError {
             }
             OrganizeError::Io { path, .. } => CliError::new(ErrorCode::IoError, message)
                 .with_details(json!({ "path": path_to_json(&path) })),
+            OrganizeError::ProtectedRoot(path) => CliError::new(ErrorCode::PlanRejected, message)
+                .with_details(json!({ "path": path_to_json(&path), "reason": "protected" })),
             OrganizeError::InvalidAssignments(issues) => {
                 CliError::new(ErrorCode::InvalidAssignments, message)
                     .with_details(json!({ "issues": issues }))

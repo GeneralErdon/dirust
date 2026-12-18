@@ -18,7 +18,7 @@ use crate::template::Template;
 
 pub mod assign;
 pub mod date;
-mod planner;
+pub(crate) mod planner;
 pub mod report;
 pub mod scan;
 
@@ -75,6 +75,9 @@ pub enum OrganizeError {
     /// The destination does not exist or is not a folder.
     #[error("destination does not exist or is not a directory: {}", .0.display())]
     DestNotFound(PathBuf),
+    /// The source is protected (a system folder, dirust's own data…).
+    #[error("the folder is protected and is never organized: {}", .0.display())]
+    ProtectedRoot(PathBuf),
     /// The source is itself a project or repository.
     #[error("the folder is a project (contains `{marker}`); organizing it would break it")]
     RootIsProject {
