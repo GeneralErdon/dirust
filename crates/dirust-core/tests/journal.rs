@@ -156,7 +156,7 @@ fn reopening_is_idempotent() {
     let j = Journal::open(&path).unwrap();
     assert_eq!(j.list_operations(10).unwrap().len(), 1);
     drop(j);
-    assert_eq!(user_version(&path), 1);
+    assert_eq!(user_version(&path), 2);
 }
 
 #[test]

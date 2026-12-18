@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use super::JournalError;
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const V1: &str = "
 CREATE TABLE operations (
@@ -33,6 +33,17 @@ CREATE INDEX actions_status ON actions(status);
 CREATE INDEX operations_undo_of ON operations(undo_of);
 ";
 
+/// v2 (M2b): files placed by hand, keyed by the encoded target path.
+const V2: &str = "
+CREATE TABLE pins (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    operation_id INTEGER NOT NULL REFERENCES operations(id)
+);
+CREATE INDEX pins_operation ON pins(operation_id);
+";
+
 /// Read the schema version.
 pub fn version(conn: &Connection) -> Result<i64, JournalError> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -48,6 +59,9 @@ pub fn migrate(conn: &mut Connection) -> Result<(), JournalError> {
     }
     if current < 1 {
         tx.execute_batch(V1)?;
+    }
+    if current < 2 {
+        tx.execute_batch(V2)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

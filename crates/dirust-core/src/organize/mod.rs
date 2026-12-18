@@ -56,6 +56,11 @@ pub struct OrganizeRequest {
     /// Per-entry problems [`assign::Assignments::parse`] found; reported
     /// together with the key problems the planner finds.
     pub assignment_issues: Vec<assign::AssignIssue>,
+    /// Files placed by hand earlier (from the journal); skipped as
+    /// `hand_placed` while unchanged.
+    pub pins: crate::pins::Pins,
+    /// Treat hand-placed files like any other file.
+    pub include_hand_placed: bool,
 }
 
 /// Why no plan could be built.

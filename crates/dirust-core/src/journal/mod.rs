@@ -7,7 +7,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::fsops::{EntryKind, FileSystem};
 use crate::pathcodec::{DecodedPath, EncodedPath};
+use crate::paths::is_within;
+use crate::pins::Pins;
 use crate::plan::{Action, FileStamp, OperationKind, Plan};
 
 pub mod lock;
@@ -138,6 +141,8 @@ pub enum JournalError {
 #[derive(Debug)]
 pub struct Journal {
     conn: Connection,
+    /// Schema version of the open database (below 2: no pins table).
+    schema: i64,
     /// The database file as opened, to detect it being removed or replaced.
     identity: Option<FileIdentity>,
     #[cfg(feature = "test-util")]
@@ -348,6 +353,7 @@ impl Journal {
         configure(&mut conn).map_err(unavailable_on_open)?;
         Ok(Journal {
             conn,
+            schema: schema::SCHEMA_VERSION,
             identity: None,
             #[cfg(feature = "test-util")]
             write_budget: None,
@@ -391,6 +397,7 @@ impl Journal {
         }
         Ok(Some(Journal {
             conn,
+            schema: version,
             identity: None,
             #[cfg(feature = "test-util")]
             write_budget: None,
@@ -503,11 +510,104 @@ impl Journal {
             .map(|s| i64::try_from(s.size))
             .transpose()
             .map_err(|_| JournalError::Unavailable("file size out of range".to_owned()))?;
-        let changed = self.conn.execute(
+        let with_pins = self.schema >= 2;
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE actions SET status = ?1, after_size = ?2, after_mtime_ns = ?3, reason = NULL WHERE id = ?4",
             params![ActionStatus::Done.as_str(), size, after.map(|s| s.mtime_ns), id.0],
         )?;
-        Journal::expect_one(changed)
+        Journal::expect_one(changed)?;
+        // A hand placement is remembered in the same transaction, so it
+        // survives a crash exactly like the action record.
+        if let (true, Some(after)) = (with_pins, after) {
+            let (text, op): (String, i64) = tx.query_row(
+                "SELECT action_json, operation_id FROM actions WHERE id = ?1",
+                [id.0],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let action: Action = from_json_col(0, &text)?;
+            let target = match &action {
+                Action::Move {
+                    to, pinned: true, ..
+                } => Some(to),
+                Action::Pin { path, .. } => Some(path),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let path_json = serde_json::to_string(&EncodedPath(target)).map_err(json_err)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO pins (path, size, mtime_ns, operation_id) VALUES (?1, ?2, ?3, ?4)",
+                    params![path_json, size, after.mtime_ns, op],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every hand placement. Empty for a journal older than schema 2 (opened
+    /// read-only before its first write migrates it).
+    pub fn pins(&self) -> Result<Pins, JournalError> {
+        let mut pins = Pins::default();
+        if self.schema < 2 {
+            return Ok(pins);
+        }
+        let mut stmt = self.conn.prepare("SELECT path, size, mtime_ns FROM pins")?;
+        let rows = stmt.query_map([], |r| {
+            let text: String = r.get(0)?;
+            let path: DecodedPath = from_json_col(0, &text)?;
+            let size: i64 = r.get(1)?;
+            let size = u64::try_from(size)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, size))?;
+            Ok((
+                path.0,
+                FileStamp {
+                    size,
+                    mtime_ns: r.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (path, stamp) = row?;
+            pins.insert(path, stamp);
+        }
+        Ok(pins)
+    }
+
+    /// Delete pins under `under` whose file definitely changed: a regular
+    /// file with another stamp, or a missing file whose folder still exists.
+    /// A missing folder (an unmounted drive) or an error keeps the pin.
+    /// Returns how many were deleted.
+    pub fn prune_stale_pins(
+        &mut self,
+        fs: &dyn FileSystem,
+        under: &[PathBuf],
+    ) -> Result<usize, JournalError> {
+        let stale: Vec<PathBuf> = self
+            .pins()?
+            .iter()
+            .filter(|(path, _)| under.iter().any(|u| is_within(path, u)))
+            .filter(|(path, stamp)| match fs.entry(path) {
+                Ok((EntryKind::File, now)) => now != *stamp,
+                Ok(_) => false,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => path
+                    .parent()
+                    .is_some_and(|p| matches!(fs.entry(p), Ok((EntryKind::Dir, _)))),
+                Err(_) => false,
+            })
+            .map(|(path, _)| path.to_path_buf())
+            .collect();
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        self.before_write()?;
+        let tx = self.conn.transaction()?;
+        for path in &stale {
+            let path_json = serde_json::to_string(&EncodedPath(path)).map_err(json_err)?;
+            tx.execute("DELETE FROM pins WHERE path = ?1", [path_json])?;
+        }
+        tx.commit()?;
+        Ok(stale.len())
     }
 
     fn set_action_status(
@@ -551,11 +651,19 @@ impl Journal {
     /// Record that `by` fully reversed `op`.
     pub fn set_undone_by(&mut self, op: OperationId, by: OperationId) -> Result<(), JournalError> {
         self.before_write()?;
-        let changed = self.conn.execute(
+        let with_pins = self.schema >= 2;
+        let tx = self.conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE operations SET undone_by = ?1 WHERE id = ?2",
             params![by.0, op.0],
         )?;
-        Journal::expect_one(changed)
+        Journal::expect_one(changed)?;
+        // Undone placements are no longer hand placements.
+        if with_pins {
+            tx.execute("DELETE FROM pins WHERE operation_id = ?1", [op.0])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Newest first.

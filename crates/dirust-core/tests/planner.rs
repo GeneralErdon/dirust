@@ -68,6 +68,8 @@ fn req(t: &T, dest: &Path, template: &str, lang: FolderLanguage) -> OrganizeRequ
         protected: protected(&t.base),
         assignments: None,
         assignment_issues: Vec::new(),
+        pins: Default::default(),
+        include_hand_placed: false,
     }
 }
 
@@ -806,5 +808,84 @@ fn leftovers_list_no_rule_and_no_date() {
             ("a.jpg".to_owned(), SkipReason::NoDate),
             ("b.txt".to_owned(), SkipReason::NoDate)
         ]
+    );
+}
+
+// ---- M2b: hand placements ----
+
+fn pinned_req(t: &T, template: &str, file: &Path) -> OrganizeRequest {
+    let mut r = req(t, &t.src, template, FolderLanguage::En);
+    let mut pins = dirust_core::pins::Pins::default();
+    pins.insert(file.to_path_buf(), RealFs.entry(file).unwrap().1);
+    r.pins = pins;
+    r
+}
+
+#[test]
+fn hand_placed_file_is_skipped() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    let (p, report) = plan(&r);
+    assert!(moves(&t, &p).is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("Memories/a.jpg".to_owned(), SkipReason::HandPlaced)]
+    );
+    assert!(report.rule_counts.iter().all(|&c| c == 0));
+}
+
+#[test]
+fn changed_stamp_is_not_hand_placed() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    fs::write(&file, b"edited").unwrap();
+    common::touch_old(&file);
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Images/a.jpg")]);
+}
+
+#[test]
+fn include_hand_placed_moves_it() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    r.include_hand_placed = true;
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Images/a.jpg")]);
+}
+
+#[test]
+fn assignment_overrides_pin() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    let json = r#"{"version": 1, "assign": {"Memories/a.jpg": "Trips"}}"#;
+    let (a, issues) = dirust_core::organize::assign::Assignments::parse(json.as_bytes()).unwrap();
+    r.assignments = Some(a);
+    r.assignment_issues = issues;
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Trips/a.jpg")]);
+}
+
+#[test]
+fn hand_placed_is_not_a_leftover() {
+    let t = world();
+    let file = t.src.join("a.txt");
+    old_file(&file, b"x");
+    let (_, report) = plan(&pinned_req(&t, "photos", &file));
+    assert!(report.leftovers.is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("a.txt".to_owned(), SkipReason::HandPlaced)]
     );
 }

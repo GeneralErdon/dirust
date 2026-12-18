@@ -402,6 +402,7 @@ fn build_plan(fx: &Fx, choices: &[MoveChoice], remove_empty: bool) -> Plan {
             from: file.clone(),
             to,
             stamp,
+            pinned: false,
         });
     }
     for path in &created {
@@ -815,12 +816,12 @@ proptest! {
                 HostileAction::Move { from, prefix, segs } => {
                     let from = h.files[*from % h.files.len()].clone();
                     let to = hostile_path(&h, *prefix, segs, false).join(format!("t-{name_suffix}"));
-                    Action::Move { stamp: stamp_of(&from), from, to }
+                    Action::Move { stamp: stamp_of(&from), from, to, pinned: false }
                 }
                 HostileAction::MoveFrom { fprefix, fsegs, prefix, segs } => {
                     let from = hostile_path(&h, *fprefix, fsegs, true);
                     let to = hostile_path(&h, *prefix, segs, false).join(format!("u-{name_suffix}"));
-                    Action::Move { stamp: stamp_of(&from), from, to }
+                    Action::Move { stamp: stamp_of(&from), from, to, pinned: false }
                 }
                 HostileAction::Remove { prefix, segs } => Action::RemoveEmptyDir {
                     path: hostile_path(&h, *prefix, segs, true),

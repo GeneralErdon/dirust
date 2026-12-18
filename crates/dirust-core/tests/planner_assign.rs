@@ -64,6 +64,8 @@ fn req(t: &T, template: &str, assign: &str) -> OrganizeRequest {
         ),
         assignments: Some(assignments),
         assignment_issues: issues,
+        pins: Default::default(),
+        include_hand_placed: false,
     }
 }
 

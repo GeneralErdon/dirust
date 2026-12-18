@@ -602,6 +602,10 @@ impl<'a> Planner<'a> {
                 name_date: None,
             });
         }
+        if !self.req.include_hand_placed && self.req.pins.is_hand_placed(&file.path, file.stamp) {
+            self.skip(&file.path, SkipReason::HandPlaced);
+            return None;
+        }
         let found = template.rules.iter().enumerate().find_map(|(i, rule)| {
             rule.matcher
                 .match_captures(name, stem.as_deref(), category, size, self.max_year)

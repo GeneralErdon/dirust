@@ -37,6 +37,7 @@ fn mv(from: &Path, to: &Path) -> Action {
         from: from.to_path_buf(),
         to: to.to_path_buf(),
         stamp: RealFs.entry(from).unwrap().1,
+        pinned: false,
     }
 }
 

@@ -146,6 +146,8 @@ fn build_request(engine: &Engine, args: &Args<'_>) -> Result<OrganizeRequest, Cl
         protected: engine.protected.clone(),
         assignments: None,
         assignment_issues: Vec::new(),
+        pins: Default::default(),
+        include_hand_placed: false,
     })
 }
 
