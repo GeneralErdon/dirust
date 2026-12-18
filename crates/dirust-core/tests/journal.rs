@@ -27,6 +27,7 @@ fn mv(from: &str, to: &str) -> Action {
             size: 3,
             mtime_ns: 42,
         },
+        pinned: false,
     }
 }
 

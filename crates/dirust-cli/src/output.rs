@@ -45,6 +45,7 @@ pub enum ErrorCode {
     DestNotFound,
     RootIsProject,
     AlreadyExists,
+    InvalidAssignments,
 }
 
 impl ErrorCode {
@@ -72,6 +73,7 @@ impl ErrorCode {
             ErrorCode::DestNotFound => "dest_not_found",
             ErrorCode::RootIsProject => "root_is_project",
             ErrorCode::AlreadyExists => "already_exists",
+            ErrorCode::InvalidAssignments => "invalid_assignments",
         }
     }
 }
@@ -124,9 +126,10 @@ impl CliError {
 
     pub fn exit(&self) -> ExitStatus {
         match self.code {
-            ErrorCode::UsageError | ErrorCode::MissingVariable | ErrorCode::UnknownVariable => {
-                ExitStatus::Usage
-            }
+            ErrorCode::UsageError
+            | ErrorCode::MissingVariable
+            | ErrorCode::UnknownVariable
+            | ErrorCode::InvalidAssignments => ExitStatus::Usage,
             ErrorCode::ConfirmationRequired => ExitStatus::ConfirmationRequired,
             ErrorCode::InvalidPlan
             | ErrorCode::PlanRejected
@@ -328,6 +331,10 @@ impl From<OrganizeError> for CliError {
             }
             OrganizeError::Io { path, .. } => CliError::new(ErrorCode::IoError, message)
                 .with_details(json!({ "path": path_to_json(&path) })),
+            OrganizeError::InvalidAssignments(issues) => {
+                CliError::new(ErrorCode::InvalidAssignments, message)
+                    .with_details(json!({ "issues": issues }))
+            }
         }
     }
 }
@@ -446,6 +453,7 @@ pub fn describe(action: &Action) -> String {
         Action::CreateDir { path } => format!("create folder {}", path.display()),
         Action::Move { from, to, .. } => format!("move {} -> {}", from.display(), to.display()),
         Action::RemoveEmptyDir { path } => format!("remove empty folder {}", path.display()),
+        Action::Pin { path, .. } => format!("keep {} (placed by hand)", path.display()),
         _ => "unknown action".to_owned(),
     }
 }

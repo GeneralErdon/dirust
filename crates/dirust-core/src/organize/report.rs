@@ -89,6 +89,32 @@ pub struct Leftover {
     pub size: u64,
 }
 
+/// How the assignments of an `--assign` run were used. Every assigned key
+/// that is not an issue counts once: `total == planned + already_placed +
+/// skipped.len()`.
+#[derive(Serialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct AssignReport {
+    /// Assigned keys that resolved to a file (or to a skipped entry).
+    pub total: usize,
+    /// Files that will move.
+    pub planned: usize,
+    /// Files already in their assigned folder (pinned without moving).
+    pub already_placed: usize,
+    /// Assigned files a rule would also have matched.
+    pub overrides: usize,
+    /// Assigned files left in place, with why, in key order.
+    pub skipped: Vec<AssignSkip>,
+}
+
+/// An assigned file that stays where it is.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct AssignSkip {
+    /// The key, as written.
+    pub key: String,
+    /// Why it stays.
+    pub reason: SkipReason,
+}
+
 /// Most example file names kept per destination folder.
 pub const FOLDER_EXAMPLES: usize = 3;
 
@@ -129,6 +155,8 @@ pub struct PlanReport {
     pub rule_counts: Vec<usize>,
     /// Files left without a place, sorted by path.
     pub leftovers: Vec<Leftover>,
+    /// How assignments were used, with `--assign`.
+    pub assigned: Option<AssignReport>,
 }
 
 /// One destination folder.

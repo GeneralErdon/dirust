@@ -272,6 +272,8 @@ impl Fx {
                 FolderLanguage::En
             },
             protected: self.protected.clone(),
+            assignments: None,
+            assignment_issues: Vec::new(),
         }
     }
 

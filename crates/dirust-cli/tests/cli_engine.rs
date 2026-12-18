@@ -51,6 +51,7 @@ impl Env {
             from,
             to: self.sorted.join(name),
             stamp,
+            pinned: false,
         }
     }
 
@@ -141,6 +142,7 @@ fn tampered_plan_is_rejected() {
         from,
         to: env.base.join("elsewhere.txt"),
         stamp,
+        pinned: false,
     }]);
     let plan = env.write_plan(&tampered);
     let (code, v) = json(env.cmd().args(["--json", "apply"]).arg(&plan).arg("--yes"));

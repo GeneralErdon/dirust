@@ -76,6 +76,8 @@ impl W {
             min_age: Duration::from_secs(60),
             lang: FolderLanguage::En,
             protected: self.protected.clone(),
+            assignments: None,
+            assignment_issues: Vec::new(),
         }
     }
 

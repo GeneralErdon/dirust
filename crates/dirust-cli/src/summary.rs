@@ -188,6 +188,7 @@ fn describe_rel(action: &Action, report: &PlanReport) -> String {
         Action::RemoveEmptyDir { path } => {
             format!("remove empty folder {}/", rel(path, &report.source))
         }
+        Action::Pin { path, .. } => format!("keep {} (placed by hand)", rel(path, &report.dest)),
         _ => "unknown action".to_owned(),
     }
 }

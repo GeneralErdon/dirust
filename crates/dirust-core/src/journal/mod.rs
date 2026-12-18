@@ -236,6 +236,7 @@ enum ActionKey<'a> {
     CreateDir(&'a Path),
     Move(&'a Path, &'a Path),
     RemoveDir(&'a Path),
+    Pin(&'a Path),
 }
 
 fn key(action: &Action) -> ActionKey<'_> {
@@ -243,6 +244,7 @@ fn key(action: &Action) -> ActionKey<'_> {
         Action::CreateDir { path } => ActionKey::CreateDir(path),
         Action::Move { from, to, .. } => ActionKey::Move(from, to),
         Action::RemoveEmptyDir { path } => ActionKey::RemoveDir(path),
+        Action::Pin { path, .. } => ActionKey::Pin(path),
     }
 }
 
@@ -251,6 +253,7 @@ fn inverse_key(action: &Action) -> ActionKey<'_> {
         Action::CreateDir { path } => ActionKey::RemoveDir(path),
         Action::Move { from, to, .. } => ActionKey::Move(to, from),
         Action::RemoveEmptyDir { path } => ActionKey::CreateDir(path),
+        Action::Pin { path, .. } => ActionKey::Pin(path),
     }
 }
 

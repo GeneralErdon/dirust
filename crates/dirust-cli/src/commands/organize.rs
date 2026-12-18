@@ -144,6 +144,8 @@ fn build_request(engine: &Engine, args: &Args<'_>) -> Result<OrganizeRequest, Cl
         min_age: Duration::from_secs(config.min_age_secs),
         lang,
         protected: engine.protected.clone(),
+        assignments: None,
+        assignment_issues: Vec::new(),
     })
 }
 

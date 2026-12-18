@@ -157,10 +157,15 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
 
     if plan.kind == OperationKind::Organize {
         for action in &plan.actions {
-            if let Action::Move { from, stamp, .. } = action
-                && source_check(fs, from, *stamp).is_err()
-            {
-                return Err(ApplyError::StalePlan { path: from.clone() });
+            let (Action::Move {
+                from: path, stamp, ..
+            }
+            | Action::Pin { path, stamp }) = action
+            else {
+                continue;
+            };
+            if source_check(fs, path, *stamp).is_err() {
+                return Err(ApplyError::StalePlan { path: path.clone() });
             }
         }
     }
@@ -307,9 +312,27 @@ impl Runner<'_> {
     fn run(&mut self, seq: u32, action: &Action) -> Result<Step, ApplyError> {
         match action {
             Action::CreateDir { path } => self.create_dir(seq, action, path),
-            Action::Move { from, to, stamp } => self.move_one(seq, action, from, to, *stamp),
+            Action::Move {
+                from, to, stamp, ..
+            } => self.move_one(seq, action, from, to, *stamp),
             Action::RemoveEmptyDir { path } => self.remove_dir(seq, action, path),
+            Action::Pin { path, stamp } => self.pin(seq, action, path, *stamp),
         }
+    }
+
+    /// Record a hand placement: nothing moves; the journal pins the file.
+    fn pin(
+        &mut self,
+        seq: u32,
+        action: &Action,
+        path: &Path,
+        stamp: FileStamp,
+    ) -> Result<Step, ApplyError> {
+        let id = self.journal.record_pending(self.op, seq, action)?;
+        if let Err(reason) = source_check(self.fs, path, stamp) {
+            return self.skipped(id, seq, reason);
+        }
+        self.done(id, seq, Some(stamp))
     }
 
     fn create_dir(&mut self, seq: u32, action: &Action, path: &Path) -> Result<Step, ApplyError> {

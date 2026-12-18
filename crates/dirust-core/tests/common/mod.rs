@@ -65,6 +65,7 @@ impl World {
             from,
             to: self.sorted.join(name),
             stamp,
+            pinned: false,
         }
     }
 

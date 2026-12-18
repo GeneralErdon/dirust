@@ -66,6 +66,8 @@ fn req(t: &T, dest: &Path, template: &str, lang: FolderLanguage) -> OrganizeRequ
         min_age: Duration::from_secs(60),
         lang,
         protected: protected(&t.base),
+        assignments: None,
+        assignment_issues: Vec::new(),
     }
 }
 

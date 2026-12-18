@@ -16,6 +16,7 @@ use crate::paths::ProtectedPaths;
 use crate::plan::Plan;
 use crate::template::Template;
 
+pub mod assign;
 pub mod date;
 mod planner;
 pub mod report;
@@ -50,6 +51,11 @@ pub struct OrganizeRequest {
     pub lang: FolderLanguage,
     /// Paths never touched.
     pub protected: ProtectedPaths,
+    /// Files placed by hand (`--assign`), checked against the scan.
+    pub assignments: Option<assign::Assignments>,
+    /// Per-entry problems [`assign::Assignments::parse`] found; reported
+    /// together with the key problems the planner finds.
+    pub assignment_issues: Vec<assign::AssignIssue>,
 }
 
 /// Why no plan could be built.
@@ -78,6 +84,9 @@ pub enum OrganizeError {
         /// Why.
         reason: String,
     },
+    /// The assignment file has problems; nothing was planned.
+    #[error("the assignments file has {} problem(s)", .0.len())]
+    InvalidAssignments(Vec<assign::AssignIssue>),
     /// Reading the source failed.
     #[error("cannot read {}: {source}", path.display())]
     Io {
