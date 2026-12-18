@@ -1,7 +1,7 @@
 //! `dirust organize <DIR>`.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -11,8 +11,9 @@ use dirust_core::execute::validate::validate;
 use dirust_core::fsops::RealFs;
 use dirust_core::journal::Journal;
 use dirust_core::names::FolderLanguage;
+use dirust_core::organize::assign::{AssignIssue, Assignments, MAX_ASSIGN_BYTES};
 use dirust_core::organize::report::PlanReport;
-use dirust_core::organize::{OrganizeRequest, organize_plan};
+use dirust_core::organize::{OrganizeError, OrganizeRequest, organize_plan};
 use dirust_core::plan::Plan;
 use dirust_core::plan_store::{plans_dir, prune_plans, save_plan};
 use dirust_core::session::Session;
@@ -20,11 +21,11 @@ use dirust_core::template::resolve_vars;
 use dirust_core::template::store::TemplateStore;
 use serde_json::{Value, json};
 
-use super::{Ctx, Engine, apply_approved, declined, outcome_counts, report_exit};
+use super::{Ctx, Engine, apply_approved, declined, outcome_counts, prune_pins, report_exit};
 use crate::confirm::{Approval, approve};
 use crate::exit::ExitStatus;
 use crate::output::{CliError, ErrorCode, Success};
-use crate::summary::{human_preview, summary_json};
+use crate::summary::{SummaryOpts, human_preview, summary_json};
 
 /// Saved plans older than this are deleted at the start of `organize`.
 const SAVED_PLAN_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -41,6 +42,9 @@ pub struct Args<'a> {
     pub dry_run: bool,
     pub plan_out: Option<&'a Path>,
     pub detail: bool,
+    pub leftovers: bool,
+    pub assign: Option<&'a Path>,
+    pub include_hand_placed: bool,
     pub yes: bool,
 }
 
@@ -53,9 +57,15 @@ pub fn run(ctx: &Ctx, args: &Args<'_>) -> Result<Success, CliError> {
     let request = build_request(&engine, args)?;
     let (plan, report) = organize_plan(&request, &RealFs)?;
     let summary = |plan_file: Option<&Path>, dry_run: bool| {
-        summary_json(&report, &plan, dry_run, plan_file, args.detail)
+        let opts = SummaryOpts {
+            dry_run,
+            plan_file,
+            detail: args.detail,
+            leftovers: args.leftovers,
+        };
+        summary_json(&report, &plan, &opts)
     };
-    let preview = human_preview(&report, &plan, engine.config.list_threshold);
+    let preview = human_preview(&report, &plan, engine.config.list_threshold, args.leftovers);
 
     if args.dry_run || args.plan_out.is_some() {
         // A preview must never show a plan that applying would reject.
@@ -132,6 +142,21 @@ fn build_request(engine: &Engine, args: &Args<'_>) -> Result<OrganizeRequest, Cl
     let mut exclude = config.exclude.clone();
     exclude.extend(args.exclude.iter().cloned());
 
+    let (assignments, assignment_issues) = match args.assign {
+        Some(path) => {
+            let bytes = read_assignments(path)?;
+            let (assignments, issues) = Assignments::parse(&bytes)
+                .map_err(|issues| CliError::from(OrganizeError::InvalidAssignments(issues)))?;
+            (Some(assignments), issues)
+        }
+        None => (None, Vec::new()),
+    };
+    // Hand placements from earlier runs; no journal means none.
+    let pins = Journal::open_read_only(&engine.dirs.journal_path())?
+        .map(|journal| journal.pins())
+        .transpose()?
+        .unwrap_or_default();
+
     Ok(OrganizeRequest {
         source: args.dir.to_path_buf(),
         dest,
@@ -144,11 +169,57 @@ fn build_request(engine: &Engine, args: &Args<'_>) -> Result<OrganizeRequest, Cl
         min_age: Duration::from_secs(config.min_age_secs),
         lang,
         protected: engine.protected.clone(),
-        assignments: None,
-        assignment_issues: Vec::new(),
-        pins: Default::default(),
-        include_hand_placed: false,
+        assignments,
+        assignment_issues,
+        pins,
+        include_hand_placed: args.include_hand_placed,
     })
+}
+
+/// One `syntax` issue as an `invalid_assignments` error.
+fn assign_syntax(message: String) -> CliError {
+    CliError::from(OrganizeError::InvalidAssignments(vec![AssignIssue::new(
+        "syntax", None, message,
+    )]))
+}
+
+/// Read an assignment file (`-`: stdin), at most `MAX_ASSIGN_BYTES`.
+/// Missing → `io_error`; unreadable, not a regular file or too large →
+/// `invalid_assignments` with a `syntax` issue.
+fn read_assignments(path: &Path) -> Result<Vec<u8>, CliError> {
+    let cap = MAX_ASSIGN_BYTES as u64 + 1;
+    let mut bytes = Vec::new();
+    let read = if path.as_os_str() == "-" {
+        let stdin = io::stdin();
+        if stdin.is_terminal() {
+            return Err(CliError::new(
+                ErrorCode::UsageError,
+                "--assign - reads the assignments from stdin; pipe a file into it",
+            ));
+        }
+        stdin.lock().take(cap).read_to_end(&mut bytes)
+    } else {
+        let file = dirust_core::fsops::open_regular(path).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                CliError::io("cannot read assignments", path, &e)
+            } else {
+                assign_syntax(format!(
+                    "cannot read {} as an assignment file: {e}",
+                    path.display()
+                ))
+            }
+        })?;
+        file.take(cap).read_to_end(&mut bytes)
+    };
+    read.map_err(|e| assign_syntax(format!("cannot read {}: {e}", path.display())))?;
+    if bytes.len() > MAX_ASSIGN_BYTES {
+        return Err(assign_syntax(format!(
+            "{} is larger than {} KiB",
+            path.display(),
+            MAX_ASSIGN_BYTES / 1024
+        )));
+    }
+    Ok(bytes)
 }
 
 fn write_plan_out(plan: &Plan, out: &Path) -> Result<(), CliError> {
@@ -185,6 +256,7 @@ fn approve_and_run(
     plans: &Path,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
+    prune_pins(session, plan);
     match approve(plan, preview, engine.approval(ctx, args.yes)) {
         Approval::Approved => {}
         Approval::Declined => return Err(declined()),
@@ -198,11 +270,29 @@ fn approve_and_run(
                     saved.display()
                 ),
             )
-            .with_details(summary_json(report, plan, false, Some(&saved), args.detail)));
+            .with_details(summary_json(
+                report,
+                plan,
+                &SummaryOpts {
+                    dry_run: false,
+                    plan_file: Some(&saved),
+                    detail: args.detail,
+                    leftovers: args.leftovers,
+                },
+            )));
         }
     }
     let applied = apply_approved(ctx, engine, session, plan)?;
-    let mut data = summary_json(report, plan, false, None, args.detail);
+    let mut data = summary_json(
+        report,
+        plan,
+        &SummaryOpts {
+            dry_run: false,
+            plan_file: None,
+            detail: args.detail,
+            leftovers: args.leftovers,
+        },
+    );
     if let Value::Object(map) = &mut data {
         map.insert("result".to_owned(), result_json(plan, &applied, session));
     }

@@ -31,7 +31,8 @@ pub struct AssignIssue {
 }
 
 impl AssignIssue {
-    pub(crate) fn new(code: &'static str, key: Option<&str>, message: impl Into<String>) -> Self {
+    /// A new issue.
+    pub fn new(code: &'static str, key: Option<&str>, message: impl Into<String>) -> Self {
         AssignIssue {
             code,
             key: key.map(str::to_owned),

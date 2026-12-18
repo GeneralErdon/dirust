@@ -36,7 +36,8 @@ pub fn interactive(no_input: bool) -> bool {
 }
 
 /// Approve `plan`. Order: destructive plans never; `--yes`; nobody to ask;
-/// `auto_approve` (interactive and not `--json` only); otherwise print
+/// `auto_approve` (interactive, not `--json`, and no hand placements in the
+/// plan); otherwise print
 /// `preview` and ask y/N on stderr, so stdout stays clean.
 pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
     if plan.is_destructive() {
@@ -48,7 +49,7 @@ pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
     if !interactive(opts.no_input) {
         return Approval::NeedsConfirmation;
     }
-    if opts.auto_approve && !opts.json {
+    if opts.auto_approve && !opts.json && !plan.has_pinned_moves() {
         return Approval::Approved;
     }
     if ask(&format!(

@@ -40,7 +40,14 @@ even when a terminal is attached):
       exit 3 with a compact summary and error.details.plan_file
   dirust apply PLAN_FILE --yes --json
       applies exactly the reviewed plan (re-validated first)
-  --detail adds the full action list to the JSON.";
+  --detail adds the full action list to the JSON.
+
+Leftovers and hand placement:
+  dirust organize DIR -t NAME --leftovers --dry-run --json --no-input
+      lists the files no rule places, as relative paths
+  dirust organize DIR -t NAME --assign assign.json --json --no-input
+      assign.json: {\"version\": 1, \"assign\": {\"IMG_2041.jpg\": \"Memories/Ana\"}}
+      hand-placed files stay put on later runs (--include-hand-placed moves them)";
 
 const TEMPLATE_HELP: &str = "\
 Examples:
@@ -156,6 +163,15 @@ pub enum Command {
         /// Include every action in the JSON output.
         #[arg(long)]
         detail: bool,
+        /// List the files no rule places (relative paths, for --assign).
+        #[arg(long)]
+        leftovers: bool,
+        /// Place files by hand: a JSON assignment file (`-` reads stdin).
+        #[arg(long, value_name = "FILE")]
+        assign: Option<PathBuf>,
+        /// Also move files placed by hand earlier.
+        #[arg(long)]
+        include_hand_placed: bool,
         /// Approve without asking.
         #[arg(long)]
         yes: bool,

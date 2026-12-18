@@ -47,6 +47,9 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
             dry_run,
             plan_out,
             detail,
+            leftovers,
+            assign,
+            include_hand_placed,
             yes,
         } => organize::run(
             ctx,
@@ -61,6 +64,9 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
                 dry_run: *dry_run,
                 plan_out: plan_out.as_deref(),
                 detail: *detail,
+                leftovers: *leftovers,
+                assign: assign.as_deref(),
+                include_hand_placed: *include_hand_placed,
                 yes: *yes,
             },
         ),
@@ -161,6 +167,7 @@ pub fn approve_and_apply(
     yes: bool,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
+    prune_pins(session, plan);
     match approve(plan, &human_plan(plan), engine.approval(ctx, yes)) {
         Approval::Approved => {}
         Approval::NeedsConfirmation => {
@@ -174,6 +181,14 @@ pub fn approve_and_apply(
     }
     let report = apply_approved(ctx, engine, session, plan)?;
     Ok(render_report(plan, &report, session))
+}
+
+/// Forget hand placements under the plan's roots and destination whose
+/// files changed. Housekeeping: a failure is ignored.
+pub fn prune_pins(session: &mut Session, plan: &Plan) {
+    let mut under = plan.roots.clone();
+    under.extend(plan.dest.iter().cloned());
+    let _ = session.journal_mut().prune_stale_pins(&RealFs, &under);
 }
 
 /// The error for a plan the user said no to.
