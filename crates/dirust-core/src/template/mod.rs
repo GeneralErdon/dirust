@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::classify::{Category, extension_lower};
 
+pub mod name_pattern;
 mod parse;
 pub mod pattern;
 pub mod store;

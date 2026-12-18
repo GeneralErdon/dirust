@@ -75,7 +75,7 @@ pub struct PatternIssue {
 }
 
 impl PatternIssue {
-    fn new(code: &'static str, message: impl Into<String>) -> PatternIssue {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> PatternIssue {
         PatternIssue {
             code,
             message: message.into(),
