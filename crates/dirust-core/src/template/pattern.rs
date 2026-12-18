@@ -63,6 +63,21 @@ pub struct RenderCtx<'a> {
     pub stem: Option<&'a str>,
     /// Resolved template variables.
     pub vars: &'a BTreeMap<String, String>,
+    /// Values captured from the file name by the rule's `match.name`; they
+    /// win over `vars`.
+    pub captures: &'a [(&'a str, String)],
+}
+
+/// A rendered pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    /// Sanitized segments.
+    pub segments: Vec<String>,
+    /// Whether sanitization changed any segment.
+    pub changed: bool,
+    /// Per segment: whether it holds text taken from the file name (a
+    /// capture, `{stem}` or `{ext}`), which must pass the unsafe-name check.
+    pub captured: Vec<bool>,
 }
 
 /// A problem in a pattern's text.
@@ -160,6 +175,15 @@ impl PathPattern {
         self.parts().any(|p| matches!(p, Part::Stem | Part::Ext))
     }
 
+    /// Whether the pattern uses (`{month}` or `{month_name}`, `{day}`).
+    pub fn uses_month_day(&self) -> (bool, bool) {
+        let month = self
+            .parts()
+            .any(|p| matches!(p, Part::Month(_) | Part::MonthName));
+        let day = self.parts().any(|p| matches!(p, Part::Day(_)));
+        (month, day)
+    }
+
     /// Whether the pattern uses a date placeholder.
     pub fn has_date(&self) -> bool {
         self.parts().any(Part::is_date)
@@ -171,30 +195,37 @@ impl PathPattern {
 
     /// Render every segment, sanitized.
     pub fn render(&self, ctx: &RenderCtx<'_>) -> Result<Vec<String>, RenderError> {
-        self.render_checked(ctx).map(|(segments, _)| segments)
+        self.render_checked(ctx).map(|r| r.segments)
     }
 
     /// Like [`PathPattern::render`], also telling whether sanitization changed
-    /// any segment.
-    pub fn render_checked(&self, ctx: &RenderCtx<'_>) -> Result<(Vec<String>, bool), RenderError> {
+    /// any segment and which segments hold text from the file name.
+    pub fn render_checked(&self, ctx: &RenderCtx<'_>) -> Result<Rendered, RenderError> {
         let mut changed = false;
-        let mut out = Vec::with_capacity(self.segments.len());
+        let mut segments = Vec::with_capacity(self.segments.len());
+        let mut captured = Vec::with_capacity(self.segments.len());
         for segment in &self.segments {
             let mut raw = String::new();
             for part in &segment.parts {
                 render_part(part, ctx, &mut raw)?;
             }
+            captured.push(segment.parts.iter().any(|p| from_name(p, ctx)));
             let clean = sanitize_segment(&raw);
             changed |= clean != raw;
-            out.push(clean);
+            segments.push(clean);
         }
-        Ok((out, changed))
+        Ok(Rendered {
+            segments,
+            changed,
+            captured,
+        })
     }
 
     /// Whether `folder` (segments relative to the destination) has the shape
-    /// of this pattern: date placeholders match any valid value of their
-    /// kind, every other part must equal its rendered value. Names compare
-    /// by [`folder_key`]. `ctx.date` is ignored.
+    /// of this pattern. Every non-date part must equal its rendered value.
+    /// With `ctx.date` set (a date read from the file name), date parts must
+    /// equal their rendered values too; without it, they match any valid
+    /// value of their kind. Names compare by [`folder_key`].
     pub fn matches_shape(&self, folder: &[String], ctx: &RenderCtx<'_>) -> bool {
         if folder.len() != self.segments.len() {
             return false;
@@ -282,6 +313,15 @@ fn parse_placeholder(inner: &str, issues: &mut Vec<PatternIssue>) -> Option<Part
                 && digits.next() == Some('0')
                 && matches!(digits.next(), Some('1'..='9'))
                 && digits.next().is_none();
+            if !valid && spec.starts_with(['d', 'a']) {
+                issues.push(PatternIssue::new(
+                    "syntax",
+                    format!(
+                        "`{{{inner}}}` is the match.name class form; in a path write zero-padding such as `{{{name}:02}}`"
+                    ),
+                ));
+                return None;
+            }
             if !valid {
                 issues.push(PatternIssue::new(
                     "bad_format_spec",
@@ -354,11 +394,14 @@ fn render_part(part: &Part, ctx: &RenderCtx<'_>, out: &mut String) -> Result<(),
         Part::FixedCategory(c) => out.push_str(ctx.lang.category_name(*c)),
         Part::Ext => out.push_str(ctx.ext.unwrap_or_default()),
         Part::Stem => out.push_str(ctx.stem.ok_or(RenderError::MissingName)?),
-        Part::Var(name) => out.push_str(
-            ctx.vars
-                .get(name)
-                .ok_or_else(|| RenderError::MissingVariable(name.clone()))?,
-        ),
+        Part::Var(name) => {
+            let captured = ctx.captures.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+            out.push_str(
+                captured
+                    .or_else(|| ctx.vars.get(name))
+                    .ok_or_else(|| RenderError::MissingVariable(name.clone()))?,
+            );
+        }
     }
     Ok(())
 }
@@ -378,9 +421,18 @@ enum Token {
     MonthName,
 }
 
+/// Whether a part renders text taken from the file name.
+fn from_name(part: &Part, ctx: &RenderCtx<'_>) -> bool {
+    match part {
+        Part::Stem | Part::Ext => true,
+        Part::Var(name) => ctx.captures.iter().any(|(n, _)| n == name),
+        _ => false,
+    }
+}
+
 fn segment_matches(segment: &Segment, actual: &str, ctx: &RenderCtx<'_>) -> bool {
     let actual = folder_key(actual);
-    if !segment.parts.iter().any(Part::is_date) {
+    if ctx.date.is_some() || !segment.parts.iter().any(Part::is_date) {
         let mut raw = String::new();
         for part in &segment.parts {
             if render_part(part, ctx, &mut raw).is_err() {

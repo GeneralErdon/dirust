@@ -507,6 +507,7 @@ fn shape_matching_adjacent_numbers_is_bounded() {
             ext: Some("jpg"),
             stem: Some("a"),
             vars: &vars,
+            captures: &[],
         };
         pattern.matches_shape(&folder, &ctx)
     });

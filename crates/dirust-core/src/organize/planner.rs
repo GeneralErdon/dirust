@@ -252,6 +252,7 @@ impl<'a> Planner<'a> {
             ext,
             stem: stem_of(file),
             vars: &self.req.vars,
+            captures: &[],
         }
     }
 
@@ -323,7 +324,7 @@ impl<'a> Planner<'a> {
         let mut ctx = self.ctx(file, job.category, ext.as_deref());
         ctx.date = date.map(|(d, _)| d);
         let (segments, changed) = match job.pattern.render_checked(&ctx) {
-            Ok(rendered) => rendered,
+            Ok(rendered) => (rendered.segments, rendered.changed),
             Err(RenderError::MissingName) => return self.skip(&file.path, SkipReason::InvalidName),
             Err(RenderError::MissingDate) => return self.skip(&file.path, SkipReason::NoDate),
             // Unreachable when vars come from `resolve_vars`.
