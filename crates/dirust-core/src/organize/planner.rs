@@ -13,9 +13,12 @@ use rayon::prelude::*;
 
 use super::date::DateSource;
 use super::report::{
-    FOLDER_EXAMPLES, FolderSummary, PlanReport, Renamed, Skip, SkipReason, SourceSummary,
+    FOLDER_EXAMPLES, FolderSummary, Leftover, PlanReport, Renamed, Skip, SkipReason, SourceSummary,
 };
-use super::scan::{ScanOptions, ScannedDir, ScannedFile, build_exclude, root_project_marker, scan};
+use super::scan::{
+    ScanOptions, ScannedDir, ScannedFile, build_exclude, is_bundle, project_marker,
+    root_project_marker, scan, unsafe_name,
+};
 use super::{DateFn, OrganizeError, OrganizeRequest};
 use crate::classify::{Category, category_of, extension_lower};
 use crate::fsops::{EntryKind, FileSystem};
@@ -23,7 +26,7 @@ use crate::names::{folder_key, folder_key_os};
 use crate::paths::is_within;
 use crate::plan::{Action, OperationKind, PLAN_FORMAT_VERSION, Plan};
 use crate::template::pattern::{PathPattern, RenderCtx, RenderError};
-use crate::template::{Fallback, Template};
+use crate::template::{Fallback, Template, stem_chars};
 
 /// Longest file name most filesystems accept, in bytes.
 const MAX_NAME_BYTES: usize = 255;
@@ -75,6 +78,7 @@ pub(super) fn plan(
     .map_err(io_err(&source))?;
 
     let mut planner = Planner::new(req, fs, &source, &dest);
+    planner.max_year = max_year(now);
     planner.skipped.extend(scanned.skipped.iter().cloned());
 
     let jobs: Vec<Job<'_>> = scanned
@@ -85,10 +89,13 @@ pub(super) fn plan(
     let found: Vec<Option<(Date, DateSource)>> = jobs
         .par_iter()
         .map(|job| {
-            job.pattern
-                .has_date()
-                .then(|| dates(job.file, job.category))
-                .flatten()
+            if !job.pattern.has_date() {
+                return None;
+            }
+            match job.name_date {
+                Some(d) => Some((d, DateSource::Name)),
+                None => dates(job.file, job.category),
+            }
         })
         .collect();
     for (job, date) in jobs.iter().zip(found) {
@@ -118,6 +125,18 @@ fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
     }
 }
 
+/// The last year a name date may have: next year, in UTC.
+fn max_year(now: SystemTime) -> i16 {
+    jiff::Timestamp::try_from(now)
+        .map(|t| {
+            jiff::tz::TimeZone::UTC
+                .to_datetime(t)
+                .year()
+                .saturating_add(1)
+        })
+        .unwrap_or(i16::MAX)
+}
+
 /// A file that needs a target.
 struct Job<'a> {
     file: &'a ScannedFile,
@@ -125,6 +144,10 @@ struct Job<'a> {
     pattern: &'a PathPattern,
     /// From the fallback path.
     fallback: bool,
+    /// Values the rule's `match.name` captured.
+    captures: Vec<(&'a str, String)>,
+    /// The date captured from the name, when the rule captures `year`.
+    name_date: Option<Date>,
 }
 
 /// Names in one directory, grouped by folder key, plus the ` (n)` family
@@ -133,6 +156,8 @@ struct Job<'a> {
 struct Listing {
     names: HashMap<String, Vec<OsString>>,
     families: HashMap<String, Vec<String>>,
+    /// The directory holds a project marker: nothing may move into it.
+    opaque: bool,
 }
 
 impl Listing {
@@ -190,6 +215,12 @@ struct Planner<'a> {
     date_sources: BTreeMap<DateSource, usize>,
     no_rule_extensions: BTreeMap<String, usize>,
     renamed: Vec<Renamed>,
+    /// Upper bound for years captured from names.
+    max_year: i16,
+    /// Whether any rule needs the file's stem.
+    needs_stem: bool,
+    rule_counts: Vec<usize>,
+    leftovers: Vec<Leftover>,
 }
 
 /// A target folder: where it is, the levels to create, and whether the
@@ -226,7 +257,22 @@ impl<'a> Planner<'a> {
             date_sources: BTreeMap::new(),
             no_rule_extensions: BTreeMap::new(),
             renamed: Vec::new(),
+            max_year: i16::MAX,
+            needs_stem: req.template.rules.iter().any(|r| r.matcher.uses_name()),
+            rule_counts: vec![0; req.template.rules.len()],
+            leftovers: Vec::new(),
         }
+    }
+
+    /// Skip a file the plan leaves without a place; it is also a leftover.
+    fn leave(&mut self, file: &ScannedFile, category: Category, reason: SkipReason) {
+        self.skip(&file.path, reason);
+        self.leftovers.push(Leftover {
+            path: file.path.clone(),
+            reason,
+            category,
+            size: file.stamp.size,
+        });
     }
 
     fn skip(&mut self, path: &Path, reason: SkipReason) {
@@ -266,18 +312,32 @@ impl<'a> Planner<'a> {
         let category = category_of(name);
         let size = file.stamp.size;
         let template: &'f Template = self.template;
-        let (pattern, fallback) = match template
-            .rules
-            .iter()
-            .find(|r| r.matcher.matches(name, category, size))
-        {
-            Some(rule) => (&rule.path, false),
+        let stem = if self.needs_stem {
+            stem_chars(name)
+        } else {
+            None
+        };
+        let found = template.rules.iter().enumerate().find_map(|(i, rule)| {
+            rule.matcher
+                .match_captures(name, stem.as_deref(), category, size, self.max_year)
+                .map(|caps| (i, rule, caps))
+        });
+        let (pattern, fallback, captures, name_date) = match found {
+            Some((i, rule, caps)) => {
+                self.rule_counts[i] += 1;
+                let name_date = if rule.captures_date() {
+                    caps.date
+                } else {
+                    None
+                };
+                (&rule.path, false, caps.values, name_date)
+            }
             None => match &template.fallback {
-                Fallback::Path(pattern) => (pattern, true),
+                Fallback::Path(pattern) => (pattern, true, Vec::new(), None),
                 Fallback::Skip => {
                     let ext = extension_lower(name).unwrap_or_default();
                     *self.no_rule_extensions.entry(ext).or_default() += 1;
-                    self.skip(&file.path, SkipReason::NoRule);
+                    self.leave(file, category, SkipReason::NoRule);
                     return None;
                 }
             },
@@ -290,7 +350,9 @@ impl<'a> Planner<'a> {
         if is_within(parent, self.dest) {
             let segments = relative_segments(parent, self.dest);
             let ext = extension_lower(name);
-            let ctx = self.ctx(file, category, ext.as_deref());
+            let mut ctx = self.ctx(file, category, ext.as_deref());
+            ctx.captures = &captures;
+            ctx.date = name_date;
             if pattern.matches_shape(&segments, &ctx) {
                 self.already_placed += 1;
                 return None;
@@ -301,6 +363,8 @@ impl<'a> Planner<'a> {
             category,
             pattern,
             fallback,
+            captures,
+            name_date,
         })
     }
 
@@ -309,10 +373,7 @@ impl<'a> Planner<'a> {
         let date_source = if job.pattern.has_date() {
             match date {
                 Some((_, source)) => Some(source),
-                None => {
-                    self.skip(&file.path, SkipReason::NoDate);
-                    return;
-                }
+                None => return self.leave(file, job.category, SkipReason::NoDate),
             }
         } else {
             None
@@ -323,15 +384,27 @@ impl<'a> Planner<'a> {
         let ext = extension_lower(name);
         let mut ctx = self.ctx(file, job.category, ext.as_deref());
         ctx.date = date.map(|(d, _)| d);
-        let (segments, changed) = match job.pattern.render_checked(&ctx) {
-            Ok(rendered) => (rendered.segments, rendered.changed),
+        ctx.captures = &job.captures;
+        let rendered = match job.pattern.render_checked(&ctx) {
+            Ok(rendered) => rendered,
             Err(RenderError::MissingName) => return self.skip(&file.path, SkipReason::InvalidName),
-            Err(RenderError::MissingDate) => return self.skip(&file.path, SkipReason::NoDate),
+            Err(RenderError::MissingDate) => {
+                return self.leave(file, job.category, SkipReason::NoDate);
+            }
             // Unreachable when vars come from `resolve_vars`.
             Err(RenderError::MissingVariable(_)) => {
-                return self.skip(&file.path, SkipReason::NoRule);
+                return self.leave(file, job.category, SkipReason::NoRule);
             }
         };
+        let from_name_unsafe = rendered
+            .captured
+            .iter()
+            .zip(&rendered.segments)
+            .any(|(captured, segment)| *captured && unsafe_name(segment));
+        if from_name_unsafe {
+            return self.skip(&file.path, SkipReason::UnsafeTarget);
+        }
+        let (segments, changed) = (rendered.segments, rendered.changed);
         let folder = match self.resolve_folder(&segments) {
             Ok(folder) => folder,
             Err(reason) => return self.skip(&file.path, reason),
@@ -353,9 +426,16 @@ impl<'a> Planner<'a> {
     fn listing(&mut self, dir: &Path) -> Option<&Listing> {
         if !self.listings.contains_key(dir) {
             let listing = std::fs::read_dir(dir).ok().and_then(|entries| {
-                let mut listing = Listing::default();
-                for entry in entries {
-                    listing.insert(entry.ok()?.file_name());
+                let names = entries
+                    .map(|e| e.map(|e| e.file_name()))
+                    .collect::<io::Result<Vec<OsString>>>()
+                    .ok()?;
+                let mut listing = Listing {
+                    opaque: project_marker(&names).is_some(),
+                    ..Listing::default()
+                };
+                for name in names {
+                    listing.insert(name);
                 }
                 Some(listing)
             });
@@ -391,6 +471,14 @@ impl<'a> Planner<'a> {
                     let candidate = path.join(&chosen);
                     match self.fs.entry(&candidate) {
                         Ok((EntryKind::Dir, _)) => {
+                            // An existing level below dest: never into a
+                            // bundle, a project or a protected folder.
+                            if is_bundle(&chosen)
+                                || self.req.protected.is_protected(&candidate)
+                                || self.listing(&candidate).is_some_and(|l| l.opaque)
+                            {
+                                return Err(SkipReason::UnsafeTarget);
+                            }
                             path = candidate;
                             continue;
                         }
@@ -721,6 +809,12 @@ impl<'a> Planner<'a> {
             no_rule_extensions: self.no_rule_extensions,
             renamed: self.renamed,
             removed_dirs,
+            rule_counts: self.rule_counts,
+            leftovers: {
+                let mut leftovers = self.leftovers;
+                leftovers.sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
+                leftovers
+            },
         };
         (plan, report)
     }

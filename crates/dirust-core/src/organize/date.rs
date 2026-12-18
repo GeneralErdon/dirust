@@ -27,6 +27,8 @@ pub enum DateSource {
     Created,
     /// Filesystem modification time.
     Modified,
+    /// Captured from the file name by a template rule.
+    Name,
 }
 
 /// Most bytes the media parser may read from one file.

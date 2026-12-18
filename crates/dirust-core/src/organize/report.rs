@@ -32,6 +32,13 @@ pub enum SkipReason {
     DuplicateInSource,
     /// The target name or path would be too long.
     PathTooLong,
+    /// The target folder would be hidden, project-like, temp-like, a bundle,
+    /// or inside an opaque or protected folder.
+    UnsafeTarget,
+    /// Placed by hand earlier (an assignment); later runs leave it alone.
+    HandPlaced,
+    /// An assigned file the scan never walked (hidden, excluded, temp).
+    Excluded,
 }
 
 impl SkipReason {
@@ -50,6 +57,9 @@ impl SkipReason {
             SkipReason::DuplicateAtDestination => "duplicate_at_destination",
             SkipReason::DuplicateInSource => "duplicate_in_source",
             SkipReason::PathTooLong => "path_too_long",
+            SkipReason::UnsafeTarget => "unsafe_target",
+            SkipReason::HandPlaced => "hand_placed",
+            SkipReason::Excluded => "excluded",
         }
     }
 }
@@ -62,6 +72,21 @@ pub struct Skip {
     pub path: PathBuf,
     /// Why.
     pub reason: SkipReason,
+}
+
+/// A file the plan leaves without a place (`no_rule` or `no_date`), which
+/// can be assigned by hand.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    /// Absolute path.
+    #[serde(with = "crate::pathcodec::serde_path")]
+    pub path: PathBuf,
+    /// `no_rule` or `no_date`.
+    pub reason: SkipReason,
+    /// The file's category.
+    pub category: crate::classify::Category,
+    /// Size in bytes.
+    pub size: u64,
 }
 
 /// Most example file names kept per destination folder.
@@ -99,6 +124,11 @@ pub struct PlanReport {
     /// Folders removed because the plan empties them.
     #[serde(with = "crate::pathcodec::serde_vec_path")]
     pub removed_dirs: Vec<PathBuf>,
+    /// Per template rule, in order: how many files the rule matched
+    /// (planned, already placed or skipped afterwards).
+    pub rule_counts: Vec<usize>,
+    /// Files left without a place, sorted by path.
+    pub leftovers: Vec<Leftover>,
 }
 
 /// One destination folder.

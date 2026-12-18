@@ -141,6 +141,12 @@ impl Matcher {
         }
     }
 
+    /// Whether the matcher has a `match.name` condition other than `*`, so
+    /// callers must pass the stem.
+    pub fn uses_name(&self) -> bool {
+        self.name.as_ref().is_some_and(|n| !n.is_match_all())
+    }
+
     /// Whether the matcher has no conditions at all (`match.name = "*"`
     /// counts as no condition).
     pub fn is_catch_all(&self) -> bool {

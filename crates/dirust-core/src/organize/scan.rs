@@ -63,7 +63,7 @@ pub struct ScanResult {
 }
 
 /// Names that make a folder a project or repository.
-const MARKERS: [&str; 11] = [
+pub(crate) const MARKERS: [&str; 11] = [
     ".git",
     ".hg",
     ".svn",
@@ -78,7 +78,7 @@ const MARKERS: [&str; 11] = [
 ];
 
 /// Folder name suffixes of bundles that must stay whole.
-const BUNDLE_SUFFIXES: [&str; 5] = [
+pub(crate) const BUNDLE_SUFFIXES: [&str; 5] = [
     ".app",
     ".bundle",
     ".framework",
@@ -113,13 +113,13 @@ pub fn root_project_marker(root: &Path) -> io::Result<Option<String>> {
     Ok(project_marker(&names))
 }
 
-fn list_names(dir: &Path) -> io::Result<Vec<OsString>> {
+pub(crate) fn list_names(dir: &Path) -> io::Result<Vec<OsString>> {
     std::fs::read_dir(dir)?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect()
 }
 
-fn project_marker(names: &[OsString]) -> Option<String> {
+pub(crate) fn project_marker(names: &[OsString]) -> Option<String> {
     MARKERS
         .iter()
         .find(|m| names.iter().any(|n| n == OsStr::new(m)))
@@ -133,11 +133,26 @@ fn project_marker(names: &[OsString]) -> Option<String> {
         })
 }
 
-fn is_bundle(name: &OsStr) -> bool {
+pub(crate) fn is_bundle(name: &OsStr) -> bool {
     let lower = name.to_string_lossy().to_lowercase();
     BUNDLE_SUFFIXES
         .iter()
         .any(|s| lower.len() > s.len() && lower.ends_with(s))
+}
+
+/// Whether a folder name taken from a file name (a capture, `{stem}`,
+/// `{ext}`, an assignment) would create a folder that breaks later runs:
+/// hidden, temp-like, a project marker (case-insensitive, `.sln` included)
+/// or a bundle. Checked on the sanitized segment.
+pub(crate) fn unsafe_name(segment: &str) -> bool {
+    segment.starts_with('.')
+        || segment.starts_with(TEMP_PREFIX)
+        || MARKERS.iter().any(|m| m.eq_ignore_ascii_case(segment))
+        || (segment.len() > 4
+            && segment
+                .get(segment.len() - 4..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(".sln")))
+        || is_bundle(OsStr::new(segment))
 }
 
 fn has_in_progress_extension(name: &OsStr) -> bool {
