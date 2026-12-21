@@ -394,6 +394,7 @@ dependencies = [
  "ctrlc",
  "dirust-core",
  "predicates",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

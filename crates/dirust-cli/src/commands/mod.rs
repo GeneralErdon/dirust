@@ -7,8 +7,9 @@ use dirust_core::config::Config;
 use dirust_core::execute::validate::validate;
 use dirust_core::execute::{ActionOutcome, ApplyContext, ApplyReport, apply};
 use dirust_core::fsops::RealFs;
-use dirust_core::journal::OperationStatus;
+use dirust_core::journal::{Journal, OperationStatus};
 use dirust_core::paths::{AppDirs, ProtectedPaths, home_dir};
+use dirust_core::pins::Pins;
 use dirust_core::plan::Plan;
 use dirust_core::progress::{CancelToken, Event, ProgressSink};
 use dirust_core::session::Session;
@@ -23,6 +24,7 @@ pub mod apply;
 pub mod config;
 pub mod history;
 pub mod organize;
+pub mod scan;
 pub mod template;
 pub mod undo;
 
@@ -36,6 +38,12 @@ pub struct Ctx {
 /// Run one subcommand.
 pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
     match command {
+        Command::Scan {
+            dir,
+            recursive,
+            exclude,
+            no_examples,
+        } => scan::run(dir, *recursive, exclude, *no_examples),
         Command::Organize {
             dir,
             template,
@@ -104,6 +112,15 @@ impl Engine {
             protected,
             config,
         })
+    }
+
+    /// Hand placements from earlier runs, read without a lock. No journal
+    /// means none.
+    pub fn pins(&self) -> Result<Pins, CliError> {
+        Ok(Journal::open_read_only(&self.dirs.journal_path())?
+            .map(|journal| journal.pins())
+            .transpose()?
+            .unwrap_or_default())
     }
 
     /// Approval options for this run.

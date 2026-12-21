@@ -49,6 +49,15 @@ Leftovers and hand placement:
       assign.json: {\"version\": 1, \"assign\": {\"IMG_2041.jpg\": \"Memories/Ana\"}}
       hand-placed files stay put on later runs (--include-hand-placed moves them)";
 
+const SCAN_HELP: &str = "\
+Examples:
+  dirust scan ~/Photos                 what is in the folder, for people
+  dirust scan ~/Photos -R --json       a compact profile (at most 16 KiB) for AI agents
+  dirust scan ~/Photos --no-examples   without any file name or word from one
+
+Each name shape comes with a pattern to use as match.name in a template; rename
+its captures first ({w0:a} -> {event:a}).";
+
 const TEMPLATE_HELP: &str = "\
 Examples:
   dirust template list
@@ -131,6 +140,21 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCmd,
     },
+    /// Show what is in a folder: types, dates and name shapes (read-only).
+    #[command(after_help = SCAN_HELP)]
+    Scan {
+        /// Folder to look at.
+        dir: PathBuf,
+        /// Also look into subfolders.
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Skip entries whose name matches GLOB (repeatable; adds to config `exclude`).
+        #[arg(long, value_name = "GLOB")]
+        exclude: Vec<String>,
+        /// Leave out file names and the words in them.
+        #[arg(long)]
+        no_examples: bool,
+    },
     /// Sort a folder's files into subfolders using a template.
     #[command(after_help = ORGANIZE_HELP)]
     Organize {
@@ -210,6 +234,7 @@ impl Command {
     /// Name used in the JSON envelope.
     pub fn name(&self) -> &'static str {
         match self {
+            Command::Scan { .. } => "scan",
             Command::Organize { .. } => "organize",
             Command::Apply { .. } => "apply",
             Command::History { .. } => "history",
@@ -231,4 +256,6 @@ impl Command {
 }
 
 /// Subcommand names, to label usage errors.
-pub const COMMAND_NAMES: &[&str] = &["organize", "apply", "history", "undo", "template", "config"];
+pub const COMMAND_NAMES: &[&str] = &[
+    "scan", "organize", "apply", "history", "undo", "template", "config",
+];

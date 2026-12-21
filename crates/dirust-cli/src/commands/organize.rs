@@ -151,11 +151,7 @@ fn build_request(engine: &Engine, args: &Args<'_>) -> Result<OrganizeRequest, Cl
         }
         None => (None, Vec::new()),
     };
-    // Hand placements from earlier runs; no journal means none.
-    let pins = Journal::open_read_only(&engine.dirs.journal_path())?
-        .map(|journal| journal.pins())
-        .transpose()?
-        .unwrap_or_default();
+    let pins = engine.pins()?;
 
     Ok(OrganizeRequest {
         source: args.dir.to_path_buf(),

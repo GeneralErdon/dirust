@@ -5,6 +5,7 @@ mod commands;
 mod confirm;
 mod exit;
 mod output;
+mod profile_json;
 mod summary;
 
 use std::ffi::OsString;
