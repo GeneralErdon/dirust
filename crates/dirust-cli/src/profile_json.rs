@@ -2,8 +2,10 @@
 //! report (§5.3), both built from the engine's full `FolderProfile`.
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 
+use dirust_core::classify::{Category, category_of};
 use dirust_core::pathcodec::path_to_json;
 use dirust_core::profile::{ExtCount, FolderProfile, ShapeGroup};
 use serde_json::{Value, json};
@@ -37,21 +39,38 @@ fn cut(s: &str) -> Cow<'_, str> {
     Cow::Owned(short)
 }
 
-/// [`cut`], with control characters replaced so a name cannot send escape
-/// sequences to the terminal.
-fn printable(s: &str) -> String {
-    cut(s)
-        .chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .collect()
-}
-
 fn extensions_json(extensions: &[ExtCount], max: usize) -> Vec<Value> {
     extensions
         .iter()
         .take(max)
         .map(|e| json!({ "ext": cut(&e.ext), "files": e.files }))
         .collect()
+}
+
+/// The extensions to show. Without examples, only the well-known ones: the
+/// rest may be a piece of a name (`Dr. Juana`), so they are counted as `*`.
+fn shown_extensions(extensions: &[ExtCount], no_examples: bool) -> Cow<'_, [ExtCount]> {
+    let known = |e: &&ExtCount| {
+        e.ext.is_empty() || category_of(OsStr::new(&format!("x.{}", e.ext))) != Category::Other
+    };
+    if !no_examples || extensions.iter().all(|e| known(&e)) {
+        return Cow::Borrowed(extensions);
+    }
+    let mut shown: Vec<ExtCount> = extensions.iter().filter(known).cloned().collect();
+    let files = extensions
+        .iter()
+        .filter(|e| !known(e))
+        .map(|e| e.files)
+        .sum();
+    let at = shown.partition_point(|e| e.files >= files);
+    shown.insert(
+        at,
+        ExtCount {
+            ext: "*".to_owned(),
+            files,
+        },
+    );
+    Cow::Owned(shown)
 }
 
 /// The year rows: at most [`MAX_YEARS`], newest first, then `older`.
@@ -84,7 +103,10 @@ fn shape_json(s: &ShapeGroup, no_examples: bool) -> Value {
         "shape": shape,
         "pattern": pattern,
         "files": s.files,
-        "extensions": extensions_json(&s.extensions, MAX_SHAPE_EXTENSIONS),
+        "extensions": extensions_json(
+            &shown_extensions(&s.extensions, no_examples),
+            MAX_SHAPE_EXTENSIONS,
+        ),
     });
     if no_examples {
         return v;
@@ -134,6 +156,7 @@ impl Lists {
 
 /// The JSON `data` of `scan`: capped, and at most [`MAX_DATA_BYTES`] long.
 pub fn profile_json(p: &FolderProfile, no_examples: bool) -> Value {
+    let extensions = shown_extensions(&p.extensions, no_examples);
     let mut lists = Lists {
         shapes: p
             .shapes
@@ -147,7 +170,7 @@ pub fn profile_json(p: &FolderProfile, no_examples: bool) -> Value {
             .take(MAX_SUBFOLDERS)
             .map(|s| json!({ "path": cut(&s.path), "files": s.files, "opaque": s.opaque }))
             .collect(),
-        extensions: extensions_json(&p.extensions, MAX_EXTENSIONS),
+        extensions: extensions_json(&extensions, MAX_EXTENSIONS),
     };
     let years: Vec<Value> = years(p)
         .into_iter()
@@ -174,11 +197,16 @@ pub fn profile_json(p: &FolderProfile, no_examples: bool) -> Value {
         data["subfolders"] = json!(lists.subfolders);
         data["subfolders_truncated"] = json!(p.subfolders.len() - lists.subfolders.len());
         data["extensions"] = json!(lists.extensions);
-        data["extensions_truncated"] = json!(p.extensions.len() - lists.extensions.len());
-        if data.to_string().len() <= MAX_DATA_BYTES || !lists.shrink() {
+        data["extensions_truncated"] = json!(extensions.len() - lists.extensions.len());
+        if data.to_string().len() <= MAX_DATA_BYTES {
             return data;
         }
         data["budget_truncated"] = json!(true);
+        if !lists.shrink() {
+            // Only the folder's own path can still be this long.
+            data["source"] = json!(cut(&p.source.to_string_lossy()));
+            return data;
+        }
     }
 }
 
@@ -206,13 +234,12 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
         );
     }
     if !p.extensions.is_empty() {
-        let parts: Vec<String> = p
-            .extensions
+        let parts: Vec<String> = shown_extensions(&p.extensions, no_examples)
             .iter()
             .take(HUMAN_ROWS)
             .map(|e| match e.ext.as_str() {
                 "" => format!("(none) {}", e.files),
-                ext => format!("{} {}", printable(ext), e.files),
+                ext => format!("{} {}", cut(ext), e.files),
             })
             .collect();
         let _ = writeln!(out, "extensions: {}", parts.join(", "));
@@ -232,17 +259,13 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
     }
     for s in p.shapes.iter().take(HUMAN_ROWS) {
         let (shape, pattern) = shape_texts(s, no_examples);
-        let _ = writeln!(out, "  {:>7}  {}", s.files, printable(shape));
+        let _ = writeln!(out, "  {:>7}  {}", s.files, cut(shape));
         if let Some(pattern) = pattern {
             // Not cut: it is meant to be copied into a template.
-            let pattern: String = pattern
-                .chars()
-                .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-                .collect();
             let _ = writeln!(out, "           name = {pattern}");
         }
         if !no_examples && let Some(example) = s.examples.first() {
-            let _ = writeln!(out, "           e.g. {}", printable(example));
+            let _ = writeln!(out, "           e.g. {}", cut(example));
         }
     }
     if p.shapes.len() > HUMAN_ROWS {
@@ -257,7 +280,7 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
             (Some(n), false) => format!("{n} file(s)"),
             (None, false) => "not readable".to_owned(),
         };
-        let _ = writeln!(out, "  {}/  {count}", printable(&s.path));
+        let _ = writeln!(out, "  {}/  {count}", cut(&s.path));
     }
     if p.subfolders.len() > MAX_SUBFOLDERS {
         let _ = writeln!(out, "  … and {} more", p.subfolders.len() - MAX_SUBFOLDERS);

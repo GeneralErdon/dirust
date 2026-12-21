@@ -2,6 +2,7 @@
 //! folders with spelling reuse, collisions and duplicates. Free of side
 //! effects: it only reads the filesystem.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -238,6 +239,23 @@ struct Planner<'a> {
     assign_issues: Vec<AssignIssue>,
 }
 
+/// What the scan did with an entry.
+enum Scanned {
+    /// Index into `ScanResult::files`.
+    File(usize),
+    /// Left alone.
+    Skipped(SkipReason),
+}
+
+/// Scanned entries by assignment key, and folder listings read on demand.
+#[derive(Default)]
+struct KeyIndex {
+    exact: HashMap<String, Scanned>,
+    /// NFC key → the exact keys it stands for.
+    nfc: HashMap<String, Vec<String>>,
+    listings: HashMap<PathBuf, HashSet<OsString>>,
+}
+
 /// What an assignment key names.
 enum KeyTarget {
     /// The scanned file at this index.
@@ -343,21 +361,27 @@ impl<'a> Planner<'a> {
         self.assign_issues
             .extend(self.req.assignment_issues.iter().cloned());
         let mut report = AssignReport::default();
-        let mut exact: HashMap<String, usize> = HashMap::new();
-        let mut nfc: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, file) in scanned.files.iter().enumerate() {
-            if let Some(key) = rel_key(&file.path, self.source) {
-                nfc.entry(key.nfc().collect()).or_default().push(i);
-                exact.insert(key, i);
-            }
-        }
-        let skips: Vec<(String, SkipReason, &Path)> = scanned
+        let mut keys = KeyIndex::default();
+        let files = scanned
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (&f.path, Scanned::File(i)));
+        let skips = scanned
             .skipped
             .iter()
-            .filter_map(|s| rel_key(&s.path, self.source).map(|k| (k, s.reason, s.path.as_path())))
-            .collect();
+            .map(|s| (&s.path, Scanned::Skipped(s.reason)));
+        for (path, entry) in files.chain(skips) {
+            if let Some(key) = rel_key(path, self.source) {
+                keys.nfc
+                    .entry(key.nfc().collect())
+                    .or_default()
+                    .push(key.clone());
+                keys.exact.insert(key, entry);
+            }
+        }
         for a in assignments.iter() {
-            match self.resolve_key(&a.key, scanned, &exact, &nfc, &skips) {
+            match self.resolve_key(&a.key, &mut keys) {
                 KeyTarget::File(i) => {
                     self.assigned.insert(scanned.files[i].path.clone(), a);
                 }
@@ -374,14 +398,10 @@ impl<'a> Planner<'a> {
         self.assign_report = Some(report);
     }
 
-    fn resolve_key(
-        &self,
-        key: &str,
-        scanned: &ScanResult,
-        exact: &HashMap<String, usize>,
-        nfc: &HashMap<String, Vec<usize>>,
-        skips: &[(String, SkipReason, &Path)],
-    ) -> KeyTarget {
+    /// Exact names win over normalization variants, whether the scan took
+    /// the file, skipped it or never listed it: a key never moves a file
+    /// other than the one it spells.
+    fn resolve_key(&self, key: &str, keys: &mut KeyIndex) -> KeyTarget {
         if let Some(message) = key_problem(key) {
             return KeyTarget::Issue("not_found", message);
         }
@@ -391,18 +411,21 @@ impl<'a> Planner<'a> {
                 format!("`{key}` is inside a subfolder; add -R to place files from subfolders"),
             );
         }
-        if let Some(&i) = exact.get(key) {
-            return KeyTarget::File(i);
+        if let Some(target) = self.scanned_key(key, keys) {
+            return target;
+        }
+        if let Some(target) = self.walk_key(key, keys) {
+            return target;
         }
         let key_nfc: String = key.nfc().collect();
-        match nfc.get(&key_nfc).map(Vec::as_slice) {
-            Some([i]) => return KeyTarget::File(*i),
+        match keys.nfc.get(&key_nfc).map(Vec::as_slice) {
+            Some([one]) => {
+                if let Some(target) = self.scanned_key(one, keys) {
+                    return target;
+                }
+            }
             Some(many @ [_, _, ..]) => {
-                let names: Vec<String> = many
-                    .iter()
-                    .filter_map(|&i| rel_key(&scanned.files[i].path, self.source))
-                    .map(|k| format!("{k:?}"))
-                    .collect();
+                let names: Vec<String> = many.iter().map(|k| format!("{k:?}")).collect();
                 return KeyTarget::Issue(
                     "ambiguous_key",
                     format!(
@@ -413,52 +436,59 @@ impl<'a> Planner<'a> {
             }
             _ => {}
         }
-        if let Some((_, reason, path)) = skips.iter().find(|(k, _, _)| k == key) {
-            return match self.fs.entry(path) {
-                Ok((EntryKind::Dir, _)) => {
-                    KeyTarget::Issue("not_a_file", format!("`{key}` is a folder, not a file"))
-                }
-                _ => KeyTarget::Skip(*reason),
-            };
+        KeyTarget::Issue(
+            "not_found",
+            format!("no file `{key}`; re-run with --leftovers for the exact paths"),
+        )
+    }
+
+    /// A key the scan listed, or one below a folder it skipped.
+    fn scanned_key(&self, key: &str, keys: &KeyIndex) -> Option<KeyTarget> {
+        match keys.exact.get(key) {
+            Some(Scanned::File(i)) => return Some(KeyTarget::File(*i)),
+            Some(Scanned::Skipped(reason)) => {
+                return Some(match self.fs.entry(&self.source.join(key)) {
+                    Ok((EntryKind::Dir, _)) => {
+                        KeyTarget::Issue("not_a_file", format!("`{key}` is a folder, not a file"))
+                    }
+                    _ => KeyTarget::Skip(*reason),
+                });
+            }
+            None => {}
         }
-        if let Some((_, reason, _)) = skips.iter().find(|(k, _, _)| {
-            key.len() > k.len() && key.starts_with(k.as_str()) && key.as_bytes()[k.len()] == b'/'
-        }) {
-            return KeyTarget::Skip(*reason);
-        }
-        self.walk_key(key)
+        key.match_indices('/')
+            .find_map(|(at, _)| match keys.exact.get(&key[..at]) {
+                Some(Scanned::Skipped(reason)) => Some(KeyTarget::Skip(*reason)),
+                _ => None,
+            })
     }
 
     /// Find a key the scan never listed, one exact name at a time, so a
-    /// wrong-case key is `not_found` even on case-insensitive disks.
-    fn walk_key(&self, key: &str) -> KeyTarget {
-        let not_found = || {
-            KeyTarget::Issue(
-                "not_found",
-                format!("no file `{key}`; re-run with --leftovers for the exact paths"),
-            )
-        };
-        let parts: Vec<&str> = key.split('/').collect();
+    /// wrong-case key is not found even on case-insensitive disks.
+    fn walk_key(&self, key: &str, keys: &mut KeyIndex) -> Option<KeyTarget> {
         let mut path = self.source.to_path_buf();
-        for (n, part) in parts.iter().enumerate() {
-            let Ok(names) = list_names(&path) else {
-                return not_found();
+        for part in key.split('/') {
+            let names = match keys.listings.entry(path.clone()) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(
+                    list_names(&path)
+                        .map(HashSet::from_iter)
+                        .unwrap_or_default(),
+                ),
             };
-            if !names.iter().any(|name| name == OsStr::new(part)) {
-                return not_found();
+            if !names.contains(OsStr::new(part)) {
+                return None;
             }
             path.push(part);
-            if n + 1 < parts.len() && !matches!(self.fs.entry(&path), Ok((EntryKind::Dir, _))) {
-                return not_found();
-            }
         }
         match self.fs.entry(&path) {
-            Ok((EntryKind::File, _)) => KeyTarget::Skip(SkipReason::Excluded),
-            Ok((EntryKind::Dir, _)) => {
-                KeyTarget::Issue("not_a_file", format!("`{key}` is a folder, not a file"))
-            }
-            Ok(_) => KeyTarget::Skip(SkipReason::NotARegularFile),
-            Err(_) => not_found(),
+            Ok((EntryKind::File, _)) => Some(KeyTarget::Skip(SkipReason::Excluded)),
+            Ok((EntryKind::Dir, _)) => Some(KeyTarget::Issue(
+                "not_a_file",
+                format!("`{key}` is a folder, not a file"),
+            )),
+            Ok(_) => Some(KeyTarget::Skip(SkipReason::NotARegularFile)),
+            Err(_) => None,
         }
     }
 
@@ -606,11 +636,29 @@ impl<'a> Planner<'a> {
             self.skip(&file.path, SkipReason::HandPlaced);
             return None;
         }
-        let found = template.rules.iter().enumerate().find_map(|(i, rule)| {
-            rule.matcher
-                .match_captures(name, stem.as_deref(), category, size, self.max_year)
-                .map(|caps| (i, rule, caps))
-        });
+        let max_year = self.max_year;
+        let find_rule = |stem: Option<&[char]>| {
+            template.rules.iter().enumerate().find_map(|(i, rule)| {
+                rule.matcher
+                    .match_captures(name, stem, category, size, max_year)
+                    .map(|caps| (i, rule, caps))
+            })
+        };
+        let found = find_rule(stem.as_deref());
+        // The ` (n)` dirust adds on a name clash is not part of the name: a
+        // file already where its name without it belongs stays there.
+        if let Some(base) = stem.as_deref().and_then(without_suffix)
+            && let Some((i, rule, caps)) = find_rule(Some(base))
+            && found.as_ref().is_none_or(|(j, _, _)| *j == i)
+            && rule.matcher.uses_name()
+        {
+            let date = caps.date.filter(|_| rule.captures_date());
+            if self.in_place(file, category, &rule.path, &caps.values, date) {
+                self.rule_counts[i] += 1;
+                self.already_placed += 1;
+                return None;
+            }
+        }
         let (pattern, fallback, captures, name_date) = match found {
             Some((i, rule, caps)) => {
                 self.rule_counts[i] += 1;
@@ -635,17 +683,9 @@ impl<'a> Planner<'a> {
             self.skip(&file.path, SkipReason::InvalidName);
             return None;
         }
-        let parent = file.path.parent()?;
-        if is_within(parent, self.dest) {
-            let segments = relative_segments(parent, self.dest);
-            let ext = extension_lower(name);
-            let mut ctx = self.ctx(file, category, ext.as_deref());
-            ctx.captures = &captures;
-            ctx.date = name_date;
-            if pattern.matches_shape(&segments, &ctx) {
-                self.already_placed += 1;
-                return None;
-            }
+        if self.in_place(file, category, pattern, &captures, name_date) {
+            self.already_placed += 1;
+            return None;
         }
         Some(Job {
             file,
@@ -656,6 +696,28 @@ impl<'a> Planner<'a> {
             captures,
             name_date,
         })
+    }
+
+    /// Whether the file already sits in a folder `pattern` would pick.
+    fn in_place(
+        &self,
+        file: &ScannedFile,
+        category: Category,
+        pattern: &PathPattern,
+        captures: &[(&str, String)],
+        name_date: Option<Date>,
+    ) -> bool {
+        let (Some(parent), Some(name)) = (file.path.parent(), file.path.file_name()) else {
+            return false;
+        };
+        if !is_within(parent, self.dest) {
+            return false;
+        }
+        let ext = extension_lower(name);
+        let mut ctx = self.ctx(file, category, ext.as_deref());
+        ctx.captures = captures;
+        ctx.date = name_date;
+        pattern.matches_shape(&relative_segments(parent, self.dest), &ctx)
     }
 
     fn place(&mut self, job: &Job<'_>, date: Option<(Date, DateSource)>) {
@@ -1160,6 +1222,23 @@ fn anchor_with_ancestors<'p>(path: &'p Path, anchored: &mut HashSet<&'p Path>) {
             break;
         }
     }
+}
+
+/// The stem without a ` (n)` clash suffix. At most 3 digits, so a year as in
+/// `Trip (2019)` stays part of the name.
+fn without_suffix(stem: &[char]) -> Option<&[char]> {
+    let inner = stem.strip_suffix(&[')'])?;
+    let digits = inner
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if !(1..=3).contains(&digits) {
+        return None;
+    }
+    inner[..inner.len() - digits]
+        .strip_suffix(&[' ', '('])
+        .filter(|base| !base.is_empty())
 }
 
 /// The key with one ` (n)` suffix removed (`a (2).jpg` → `a.jpg`), or

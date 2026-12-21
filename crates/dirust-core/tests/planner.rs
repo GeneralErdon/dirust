@@ -889,3 +889,49 @@ fn hand_placed_is_not_a_leftover() {
         [("a.txt".to_owned(), SkipReason::HandPlaced)]
     );
 }
+
+/// The ` (n)` of a name clash can break the whole pattern; the file still
+/// belongs where it was put.
+#[test]
+fn suffixed_file_in_place_stays_even_if_the_pattern_no_longer_matches() {
+    let t = world();
+    old_file(
+        &t.src
+            .join("Invoices/Acme/2024/Invoice_Acme_2024-03 (1).pdf"),
+        b"x",
+    );
+    let mut r = req_text(&t, &t.src, INVOICES);
+    r.recursive = true;
+    let (plan, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert!(plan.actions.is_empty(), "{plan:?}");
+    assert_eq!(report.already_placed, 1);
+    assert_eq!(report.rule_counts, [1]);
+    assert!(report.leftovers.is_empty());
+}
+
+/// `(2019)` is part of the name, not a clash suffix.
+#[test]
+fn a_year_in_parentheses_is_not_a_clash_suffix() {
+    let t = world();
+    old_file(&t.src.join("Trip/Trip (2019).jpg"), b"x");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"e\"\n[[rules]]\nmatch = { name = \"{event}\" }\npath = \"{event}\"\n",
+    );
+    r.recursive = true;
+    let (plan, _) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert_eq!(plan.summary().moves, 1, "{plan:?}");
+}

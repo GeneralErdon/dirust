@@ -18,7 +18,7 @@ use crate::organize::date::{DateSource, effective_date};
 use crate::organize::planner::{DirError, resolve_dir};
 use crate::organize::report::SkipReason;
 use crate::organize::scan::{
-    ScanOptions, ScannedFile, build_exclude, is_bundle, list_names, project_marker,
+    ScanOptions, ScanResult, ScannedFile, build_exclude, is_bundle, list_names, project_marker,
     root_project_marker, scan,
 };
 use crate::organize::{DateFn, OrganizeError};
@@ -166,18 +166,15 @@ pub fn profile_folder_with(
             glob,
             reason: e.to_string(),
         })?;
-    let scanned = scan(
-        &source,
-        &ScanOptions {
-            recursive: req.recursive,
-            include_hidden: req.include_hidden,
-            exclude: &exclude,
-            min_age: req.min_age,
-            now,
-            protected: &req.protected,
-        },
-    )
-    .map_err(io_err)?;
+    let options = |recursive| ScanOptions {
+        recursive,
+        include_hidden: req.include_hidden,
+        exclude: &exclude,
+        min_age: req.min_age,
+        now,
+        protected: &req.protected,
+    };
+    let scanned = scan(&source, &options(req.recursive)).map_err(io_err)?;
 
     let found: Vec<(Category, Option<(Date, DateSource)>)> = scanned
         .files
@@ -231,7 +228,7 @@ pub fn profile_folder_with(
         .collect();
     extensions.sort_by(|a, b| b.files.cmp(&a.files).then_with(|| a.ext.cmp(&b.ext)));
 
-    let subfolders = subfolders(req, fs, &source, &scanned);
+    let subfolders = subfolders(req, fs, &source, &scanned, &options(false));
     totals.subfolders = subfolders.len();
     let mut skipped: BTreeMap<SkipReason, usize> = BTreeMap::new();
     for s in &scanned.skipped {
@@ -278,12 +275,14 @@ fn top_level<'p>(path: &'p Path, base: &Path) -> Option<&'p std::ffi::OsStr> {
     }
 }
 
-/// Direct subfolders with their file counts.
+/// Direct subfolders with their file counts. `direct` scans one level, with
+/// the same excludes and age limit as the profile.
 fn subfolders(
     req: &ProfileRequest,
     fs: &dyn FileSystem,
     source: &Path,
-    scanned: &crate::organize::scan::ScanResult,
+    scanned: &ScanResult,
+    direct: &ScanOptions<'_>,
 ) -> Vec<SubfolderCount> {
     let mut out: Vec<SubfolderCount> = Vec::new();
     // Walked subfolders (with -R): count every nested candidate file.
@@ -325,7 +324,7 @@ fn subfolders(
             SkipReason::Directory => match list_names(&skip.path) {
                 Ok(names) if project_marker(&names).is_some() || is_bundle(name) => (None, true),
                 Ok(_) if req.protected.is_protected(&skip.path) => (None, true),
-                Ok(_) => (count_files(&skip.path, req.include_hidden), false),
+                Ok(_) => (scan(&skip.path, direct).ok().map(|r| r.files.len()), false),
                 Err(_) => (None, false),
             },
             _ => (None, false),
@@ -342,18 +341,4 @@ fn subfolders(
         key(a).cmp(&key(b)).then_with(|| a.path.cmp(&b.path))
     });
     out
-}
-
-/// Regular files directly in `dir`, from the directory entries' types.
-fn count_files(dir: &Path, include_hidden: bool) -> Option<usize> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut n = 0;
-    for entry in entries {
-        let entry = entry.ok()?;
-        let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        if (include_hidden || !hidden) && entry.file_type().ok()?.is_file() {
-            n += 1;
-        }
-    }
-    Some(n)
 }

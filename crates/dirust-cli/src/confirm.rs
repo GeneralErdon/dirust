@@ -5,6 +5,8 @@ use std::io::{self, BufRead, IsTerminal, Write};
 
 use dirust_core::plan::Plan;
 
+use crate::output::printable;
+
 /// Result of asking for approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
@@ -65,7 +67,7 @@ pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
 /// Print `prompt` on stderr and read a yes/no answer (default no).
 pub fn ask(prompt: &str) -> bool {
     let mut err = io::stderr().lock();
-    let _ = write!(err, "{prompt}");
+    let _ = write!(err, "{}", printable(prompt));
     let _ = err.flush();
     drop(err);
     let mut answer = String::new();

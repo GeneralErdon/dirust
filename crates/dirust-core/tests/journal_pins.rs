@@ -275,3 +275,27 @@ fn prune_only_under_given_roots() {
         1
     );
 }
+
+/// A preview after a crash, before any session reconciles, still sees the
+/// placement the crash left pending.
+#[test]
+fn pending_pinned_action_counts_as_a_pin() {
+    let w = World::new();
+    let s = w.session(&RealFs);
+    drop(s);
+    let mut j = Journal::open(&w.journal_path()).unwrap();
+    let a = w.root.join("a.txt");
+    let stamp = RealFs.entry(&a).unwrap().1;
+    let to = w.root.join("placed.txt");
+    let action = Action::Move {
+        from: a,
+        to: to.clone(),
+        stamp,
+        pinned: true,
+    };
+    let mut plan = w.plan();
+    plan.actions = vec![action.clone()];
+    let op = j.begin_operation(&plan).unwrap();
+    j.record_pending(op, 0, &action).unwrap();
+    assert!(j.pins().unwrap().is_hand_placed(&to, stamp));
+}

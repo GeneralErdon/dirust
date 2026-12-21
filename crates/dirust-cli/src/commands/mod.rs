@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::cli::Command;
 use crate::confirm::{Approval, ApprovalOpts, approve};
 use crate::exit::ExitStatus;
-use crate::output::{CliError, ErrorCode, Success, describe, human_plan, print_stderr};
+use crate::output::{CliError, ErrorCode, Success, describe, print_stderr};
 
 pub mod apply;
 pub mod config;
@@ -181,11 +181,12 @@ pub fn approve_and_apply(
     engine: &Engine,
     session: &mut Session,
     plan: &Plan,
+    preview: &str,
     yes: bool,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
     prune_pins(session, plan);
-    match approve(plan, &human_plan(plan), engine.approval(ctx, yes)) {
+    match approve(plan, preview, engine.approval(ctx, yes)) {
         Approval::Approved => {}
         Approval::NeedsConfirmation => {
             return Err(CliError::new(

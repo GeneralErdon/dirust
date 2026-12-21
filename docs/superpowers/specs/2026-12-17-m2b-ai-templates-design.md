@@ -528,3 +528,15 @@ The full list of rulings is in `docs/superpowers/plans/2026-12-18-m2b-ai-templat
 4. **A pre-v2 journal opened read-only has no pins.** Stale pins are deleted only on a definite mismatch, and only under the running plan's roots.
 5. **Shape patterns use `{wK:a}` for words.** A pattern over the §6.1 limits is omitted. `shape_generic`/`pattern_generic` serve `--no-examples`.
 6. **Pins can be lost on HFS+ or after a folder case rename.** That is a safe failure: the file is organized again. §9.3's "on every OS" is softened accordingly.
+
+## 17. Amendments from the adversarial test pass (2026-12-21)
+
+1. **Exact keys win everywhere.** A key that names an entry byte for byte is that entry, also when the scan skipped or never listed it. Only then is NFC tried, over scanned and skipped entries together (§8.2).
+2. **Pins are kept per operation** (`PRIMARY KEY (path, operation_id)`), and the newest one counts. Undoing a later placement therefore leaves the earlier one (§9.1).
+3. **Pruning keeps the pin of a file that a later, not undone operation moved away.** Undoing that operation brings the file back, still hand-placed (§9.2).
+4. **Undo of an operation that only pinned** is a plan with no actions; applying it marks the operation undone and deletes its pins (§16.2).
+5. **After a crash**, placements still `pending` count as pins for previews, and `organize` plans again when opening the session changed the pins (§9.1).
+6. **Clash suffixes.** A file named `… (n)` (1 to 3 digits) that sits where its name without the suffix belongs is already placed. Otherwise the suffix is an ordinary part of the stem (§6.3).
+7. **`~`** is an unsafe folder name after sanitizing too, for captures and assignments (§8.3).
+8. **`--no-examples`** lists only well-known extensions; the others are counted together as `"*"`, because they may be a piece of a name (§5).
+9. **The folder's own path** is cut to 64 characters when it alone breaks the 16 KiB budget (§5.1).

@@ -6,7 +6,7 @@ use std::path::Path;
 use dirust_core::plan::Plan;
 
 use super::{Ctx, Engine, approve_and_apply};
-use crate::output::{CliError, ErrorCode, Success};
+use crate::output::{CliError, ErrorCode, Success, human_plan};
 
 /// Plans larger than this are refused instead of read into memory.
 const MAX_PLAN_BYTES: u64 = 256 * 1024 * 1024;
@@ -16,7 +16,7 @@ pub fn run(ctx: &Ctx, plan_path: &Path, yes: bool) -> Result<Success, CliError> 
     let plan = Plan::from_json(&text)?;
     let engine = Engine::discover()?;
     let mut session = engine.session(ctx)?;
-    approve_and_apply(ctx, &engine, &mut session, &plan, yes)
+    approve_and_apply(ctx, &engine, &mut session, &plan, &human_plan(&plan), yes)
         .map_err(|e| e.with_reconciled(session.reconciled()))
 }
 

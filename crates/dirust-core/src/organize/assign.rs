@@ -182,7 +182,7 @@ impl Assignments {
                     "invalid_target",
                     Some(&key),
                     format!(
-                        "`{bad}` would be a hidden, temporary, project or bundle folder; pick another name"
+                        "`{bad}` would be a hidden, `~`, temporary, project or bundle folder; pick another name"
                     ),
                 ));
                 continue;

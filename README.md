@@ -113,6 +113,8 @@ case. A capture can be used in the `path` of the same rule.
 - Folder names that come from a file name are never hidden, a project marker
   or an app bundle (`.git`, `package.json`, `X.app`…), and nothing is moved
   into an existing project: those files stay, as `unsafe_target`.
+- A file that got a ` (1)` because of a name clash stays in its folder on later
+  runs; the suffix does not become part of the captured text there.
 - Limits: 256 characters and 16 captures per pattern.
 - `template validate` codes: `invalid_name_pattern`, `ambiguous_split` (such as
   `{a}{b}` or `{a}*`), `duplicate_capture`, `capture_shadows_placeholder`,
@@ -182,8 +184,8 @@ Every step also works by hand, without `--json` and without any AI.
   and **name shapes** (`IMG_####`), each with a `pattern` ready for
   `match.name`. Rename its captures before using it: `{w0:a}` → `{event:a}`.
 - **Privacy:** `scan` output contains some file names. `--no-examples` leaves
-  out file names and the words in them; subfolder names, extensions and the
-  folder's own path stay.
+  out file names and the words in them, and counts unusual extensions together
+  as `*`; subfolder names and the folder's own path stay.
 - **`rules`** in the summary counts the files each rule took (rules are
   numbered from 0). A rule with 0 files usually means a wrong pattern.
 - **`--leftovers`** lists files skipped as `no_rule` or `no_date`, at most 500.

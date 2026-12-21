@@ -54,8 +54,29 @@ pub fn run(ctx: &Ctx, args: &Args<'_>) -> Result<Success, CliError> {
     // Housekeeping only: a failure to prune must not stop organizing.
     let _ = prune_plans(&plans, SystemTime::now(), SAVED_PLAN_MAX_AGE);
 
-    let request = build_request(&engine, args)?;
-    let (plan, report) = organize_plan(&request, &RealFs)?;
+    let mut request = build_request(&engine, args)?;
+    let (mut plan, mut report) = organize_plan(&request, &RealFs)?;
+    let mut session = None;
+    if !args.dry_run && args.plan_out.is_none() && !plan.actions.is_empty() {
+        let opened = engine.session(ctx)?;
+        // Opening the session may have recovered a hand placement after a
+        // crash, and another dirust may have finished meanwhile: plan again.
+        let replan = opened
+            .journal()
+            .pins()
+            .map_err(CliError::from)
+            .and_then(|pins| {
+                if pins == request.pins {
+                    return Ok(None);
+                }
+                request.pins = pins;
+                Ok(Some(organize_plan(&request, &RealFs)?))
+            });
+        if let Some(fresh) = replan.map_err(|e| e.with_reconciled(opened.reconciled()))? {
+            (plan, report) = fresh;
+        }
+        session = Some(opened);
+    }
     let summary = |plan_file: Option<&Path>, dry_run: bool| {
         let opts = SummaryOpts {
             dry_run,
@@ -85,15 +106,14 @@ pub fn run(ctx: &Ctx, args: &Args<'_>) -> Result<Success, CliError> {
             exit: ExitStatus::Success,
         });
     }
-    if plan.actions.is_empty() {
+    let Some(mut session) = session.filter(|_| !plan.actions.is_empty()) else {
         return Ok(Success {
             data: summary(None, false),
             human: format!("{preview}nothing to do\n"),
             exit: ExitStatus::Success,
         });
-    }
+    };
 
-    let mut session = engine.session(ctx)?;
     approve_and_run(
         ctx,
         &engine,

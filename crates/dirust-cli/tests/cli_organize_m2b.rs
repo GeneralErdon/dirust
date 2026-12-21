@@ -485,3 +485,19 @@ mod interactive {
         assert!(r.out.contains("--assign -"), "{}", r.out);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn file_names_cannot_send_escape_sequences_to_the_terminal() {
+    let env = Env::new();
+    env.file("evil\u{1b}[31m.txt", b"x");
+    let t = template(&env, IMAGES_ONLY);
+    let out = env
+        .cmd()
+        .args(["organize", &src(&env), "-t", &t, "--leftovers", "--dry-run"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("evil\u{fffd}[31m.txt"), "{text}");
+    assert!(!text.contains('\u{1b}'));
+}

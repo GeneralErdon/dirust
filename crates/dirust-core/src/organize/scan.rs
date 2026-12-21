@@ -142,10 +142,11 @@ pub(crate) fn is_bundle(name: &OsStr) -> bool {
 
 /// Whether a folder name taken from a file name (a capture, `{stem}`,
 /// `{ext}`, an assignment) would create a folder that breaks later runs:
-/// hidden, temp-like, a project marker (case-insensitive, `.sln` included)
+/// hidden, `~`, temp-like, a project marker (case-insensitive, `.sln` included)
 /// or a bundle. Checked on the sanitized segment.
 pub(crate) fn unsafe_name(segment: &str) -> bool {
     segment.starts_with('.')
+        || segment == "~"
         || segment.starts_with(TEMP_PREFIX)
         || MARKERS.iter().any(|m| m.eq_ignore_ascii_case(segment))
         || (segment.len() > 4

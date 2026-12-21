@@ -361,7 +361,7 @@ pub fn emit(
             if json_mode {
                 print_json(&json!({ "ok": true, "command": command, "data": success.data }));
             } else if !quiet && !success.human.is_empty() {
-                print_stdout(&success.human);
+                print_stdout(&printable(&success.human));
             }
             success.exit
         }
@@ -425,6 +425,18 @@ pub fn human_bytes(bytes: u64) -> String {
 
 /// Above this many actions, the human view shows counts instead of a list.
 const LIST_LIMIT: usize = 50;
+
+/// `text` with control characters replaced (line breaks and tabs stay), so a
+/// file name cannot send escape sequences to the terminal.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\t' => c,
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
 
 /// Human description of a plan (stderr for prompts, stdout for dry runs).
 pub fn human_plan(plan: &Plan) -> String {

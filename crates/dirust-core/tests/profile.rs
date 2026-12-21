@@ -365,3 +365,16 @@ fn group_shapes_handles_50k_in_memory() {
     assert!(tokens <= 50_000 * 13, "{tokens}");
     assert_eq!(groups.iter().map(|g| g.files).sum::<usize>(), 50_000);
 }
+
+#[test]
+fn subfolder_counts_use_the_same_filters_with_and_without_recursion() {
+    let t = world();
+    old_file(&t.src.join("Old/a.log"), b"x");
+    old_file(&t.src.join("Old/b.jpg"), b"x");
+    fs::write(t.src.join("Old/fresh.jpg"), b"x").unwrap();
+    let mut r = req(&t);
+    r.exclude = vec!["*.log".to_owned()];
+    assert_eq!(profile(&r).subfolders[0].files, Some(1));
+    r.recursive = true;
+    assert_eq!(profile(&r).subfolders[0].files, Some(1));
+}

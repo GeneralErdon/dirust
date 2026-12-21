@@ -5,6 +5,7 @@ use std::path::Path;
 
 use dirust_core::journal::OperationId;
 use dirust_core::pathcodec::path_to_json;
+use dirust_core::plan::Plan;
 use dirust_core::session::Session;
 use dirust_core::undo::build_undo_plan;
 use serde_json::json;
@@ -25,6 +26,16 @@ pub fn run(
     let mut session = engine.session(ctx)?;
     plan_and_apply(ctx, &engine, &mut session, id, dry_run, plan_out, yes)
         .map_err(|e| e.with_reconciled(session.reconciled()))
+}
+
+/// The plan for people. An operation that only remembered files already in
+/// place has nothing to move back.
+fn undo_preview(plan: &Plan) -> String {
+    if plan.actions.is_empty() {
+        "nothing to move back; dirust forgets which files were placed by hand\n".to_owned()
+    } else {
+        human_plan(plan)
+    }
 }
 
 fn plan_and_apply(
@@ -61,10 +72,10 @@ fn plan_and_apply(
     }
     if dry_run {
         return Ok(Success {
-            human: human_plan(&plan),
+            human: undo_preview(&plan),
             data: json!({ "plan": plan, "reconciled": session.reconciled() }),
             exit: ExitStatus::Success,
         });
     }
-    approve_and_apply(ctx, engine, session, &plan, yes)
+    approve_and_apply(ctx, engine, session, &plan, &undo_preview(&plan), yes)
 }

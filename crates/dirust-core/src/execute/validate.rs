@@ -526,6 +526,19 @@ pub(crate) fn expected_undo_actions(
         .collect())
 }
 
+/// Whether undoing `target`, not yet marked undone, still has something to
+/// do when no action needs reversing: it placed files by hand, and marking
+/// it undone forgets that (spec §9.1).
+pub(crate) fn has_pins_to_release(
+    journal: &Journal,
+    target: OperationId,
+) -> Result<bool, JournalError> {
+    Ok(journal
+        .actions(target)?
+        .iter()
+        .any(|r| r.status == ActionStatus::Done && matches!(r.action, Action::Pin { .. })))
+}
+
 fn validate_undo(
     plan: &Plan,
     journal: &Journal,
@@ -542,7 +555,7 @@ fn validate_undo(
         return Err(ValidationError::AlreadyUndone);
     }
     let expected = expected_undo_actions(journal, target)?;
-    if expected.is_empty() {
+    if expected.is_empty() && !has_pins_to_release(journal, target)? {
         return Err(ValidationError::AlreadyUndone);
     }
 

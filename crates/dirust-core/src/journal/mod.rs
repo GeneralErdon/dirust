@@ -217,6 +217,14 @@ fn now_ns() -> i64 {
         .unwrap_or(0)
 }
 
+/// One row of the pins table; `key` is the path as stored.
+struct PinRow {
+    key: String,
+    path: PathBuf,
+    stamp: FileStamp,
+    operation: i64,
+}
+
 fn json_err(e: serde_json::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }
@@ -545,69 +553,110 @@ impl Journal {
         Ok(())
     }
 
-    /// Every hand placement. Empty for a journal older than schema 2 (opened
-    /// read-only before its first write migrates it).
+    /// Every hand placement; for a path placed more than once, the newest.
+    /// Empty for a journal older than schema 2 (opened read-only before its
+    /// first write migrates it).
+    ///
+    /// Placements a crash left `pending` are included with their planned
+    /// stamp, so a preview made before the next reconcile respects them.
     pub fn pins(&self) -> Result<Pins, JournalError> {
         let mut pins = Pins::default();
         if self.schema < 2 {
             return Ok(pins);
         }
-        let mut stmt = self.conn.prepare("SELECT path, size, mtime_ns FROM pins")?;
-        let rows = stmt.query_map([], |r| {
-            let text: String = r.get(0)?;
-            let path: DecodedPath = from_json_col(0, &text)?;
-            let size: i64 = r.get(1)?;
-            let size = u64::try_from(size)
-                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, size))?;
-            Ok((
-                path.0,
-                FileStamp {
-                    size,
-                    mtime_ns: r.get(2)?,
-                },
-            ))
-        })?;
-        for row in rows {
-            let (path, stamp) = row?;
-            pins.insert(path, stamp);
+        for row in self.pin_rows()? {
+            pins.insert(row.path, row.stamp);
+        }
+        for record in self.pending_actions()? {
+            match record.action {
+                Action::Move {
+                    to,
+                    stamp,
+                    pinned: true,
+                    ..
+                } => pins.insert(to, stamp),
+                Action::Pin { path, stamp } => pins.insert(path, stamp),
+                _ => {}
+            }
         }
         Ok(pins)
     }
 
+    /// The pins table, oldest operation first.
+    fn pin_rows(&self) -> Result<Vec<PinRow>, JournalError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, size, mtime_ns, operation_id FROM pins ORDER BY operation_id")?;
+        let rows = stmt.query_map([], |r| {
+            let key: String = r.get(0)?;
+            let path: DecodedPath = from_json_col(0, &key)?;
+            let size: i64 = r.get(1)?;
+            let size = u64::try_from(size)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, size))?;
+            Ok(PinRow {
+                key,
+                path: path.0,
+                stamp: FileStamp {
+                    size,
+                    mtime_ns: r.get(2)?,
+                },
+                operation: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Delete pins under `under` whose file definitely changed: a regular
     /// file with another stamp, or a missing file whose folder still exists.
-    /// A missing folder (an unmounted drive) or an error keeps the pin.
-    /// Returns how many were deleted.
+    /// Kept: pins in a missing folder (an unmounted drive), on an error, and
+    /// of files that a later operation moved away, since undoing that
+    /// operation brings them back. Returns how many were deleted.
     pub fn prune_stale_pins(
         &mut self,
         fs: &dyn FileSystem,
         under: &[PathBuf],
     ) -> Result<usize, JournalError> {
-        let stale: Vec<PathBuf> = self
-            .pins()?
-            .iter()
-            .filter(|(path, _)| under.iter().any(|u| is_within(path, u)))
-            .filter(|(path, stamp)| match fs.entry(path) {
-                Ok((EntryKind::File, now)) => now != *stamp,
-                Ok(_) => false,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => path
-                    .parent()
-                    .is_some_and(|p| matches!(fs.entry(p), Ok((EntryKind::Dir, _)))),
-                Err(_) => false,
-            })
-            .map(|(path, _)| path.to_path_buf())
-            .collect();
+        if self.schema < 2 {
+            return Ok(0);
+        }
+        let mut stale: Vec<PinRow> = self.pin_rows()?;
+        stale.retain(|pin| {
+            under.iter().any(|u| is_within(&pin.path, u))
+                && match fs.entry(&pin.path) {
+                    Ok((EntryKind::File, now)) => now != pin.stamp,
+                    Ok(_) => false,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => pin
+                        .path
+                        .parent()
+                        .is_some_and(|p| matches!(fs.entry(p), Ok((EntryKind::Dir, _)))),
+                    Err(_) => false,
+                }
+        });
         if stale.is_empty() {
             return Ok(0);
         }
         self.before_write()?;
         let tx = self.conn.transaction()?;
-        for path in &stale {
-            let path_json = serde_json::to_string(&EncodedPath(path)).map_err(json_err)?;
-            tx.execute("DELETE FROM pins WHERE path = ?1", [path_json])?;
+        let mut deleted = 0;
+        for pin in &stale {
+            // `from` as `Action::Move` serializes it.
+            let moved_from = format!("\"from\":{}", pin.key);
+            deleted += tx.execute(
+                "DELETE FROM pins WHERE path = ?1 AND operation_id = ?2 AND NOT EXISTS \
+                 (SELECT 1 FROM actions a JOIN operations o ON o.id = a.operation_id \
+                  WHERE o.id > ?2 AND o.undone_by IS NULL AND o.kind != ?3 AND a.status = ?4 \
+                  AND instr(a.action_json, ?5) > 0)",
+                params![
+                    pin.key,
+                    pin.operation,
+                    OperationKind::Undo.as_str(),
+                    ActionStatus::Done.as_str(),
+                    moved_from
+                ],
+            )?;
         }
         tx.commit()?;
-        Ok(stale.len())
+        Ok(deleted)
     }
 
     fn set_action_status(

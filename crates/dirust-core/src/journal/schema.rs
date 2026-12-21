@@ -33,13 +33,15 @@ CREATE INDEX actions_status ON actions(status);
 CREATE INDEX operations_undo_of ON operations(undo_of);
 ";
 
-/// v2 (M2b): files placed by hand, keyed by the encoded target path.
+/// v2 (M2b): files placed by hand, by encoded target path. One row per
+/// operation, so undoing a later placement leaves the earlier one.
 const V2: &str = "
 CREATE TABLE pins (
-    path TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
     size INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
-    operation_id INTEGER NOT NULL REFERENCES operations(id)
+    operation_id INTEGER NOT NULL REFERENCES operations(id),
+    PRIMARY KEY (path, operation_id)
 );
 CREATE INDEX pins_operation ON pins(operation_id);
 ";
