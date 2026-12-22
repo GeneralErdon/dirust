@@ -174,7 +174,8 @@ pub fn pty_run(env: &Env, args: &[&str], answer: &str) -> Option<PtyRun> {
 }
 
 /// Unwrap a [`pty_run`] result, or skip the test when no PTY tool is
-/// available. Under CI (`CI` set) a missing tool is a failure.
+/// available. Under CI (`CI` set) a missing tool is a failure, except on
+/// Windows, which has no `pty` module.
 #[allow(unused_macros)]
 macro_rules! pty_or_skip {
     ($e:expr) => {
@@ -182,7 +183,7 @@ macro_rules! pty_or_skip {
             Some(r) => r,
             None => {
                 assert!(
-                    std::env::var_os("CI").is_none(),
+                    cfg!(not(unix)) || std::env::var_os("CI").is_none(),
                     "no PTY tool (python3 pty) available under CI"
                 );
                 eprintln!("no PTY tool (python3 pty) available: interactive test skipped");
