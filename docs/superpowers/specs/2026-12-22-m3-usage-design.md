@@ -27,18 +27,23 @@ with the number of files; being slow on hundreds of thousands of files.
 1. **Everything:** hidden files, projects, bundles, protected folders. The
    config is not read (`exclude`, `include_hidden` and a broken config have no effect).
 2. **Size on disk** (`disk_bytes`) is what ranks and sums. Unix: `st_blocks × 512`.
-   Windows: `GetCompressedFileSizeW` (compressed, sparse and cloud-only files
-   report what they really take); if it fails, the file length. The plain
-   length is also reported, as `apparent_bytes`.
+   Windows: `GetCompressedFileSizeW` on `\\?\` paths (less than the length for
+   compressed, sparse and cloud-only files; not rounded up to clusters); if it
+   fails, the file length. File lengths are also summed, as `apparent_bytes`.
+   **Not deducted:** btrfs compression and blocks shared by reflinks or APFS
+   clones, which no cheap call reports. Deleting may free less than shown.
 3. **Hard links** count once, for the first path: the shallowest, then in name
-   order. Further names are counted in `totals.hard_links`. Unix only: on Windows each name counts.
+   order. Further names are only in `totals.hard_links`, not in `files` or any size.
+   The key is device and inode. Unix only: on Windows each name counts.
 4. **Symlinks** are never followed. Links, sockets and other special entries are
    `totals.other_entries`. Their size and the size of the folders themselves
    are `overhead_bytes`, so `disk_bytes = sum(categories) + overhead_bytes`.
-5. **Other filesystems** mounted inside are not entered (like `du -x`): it keeps
-   `/proc`, network mounts and btrfs snapshots out. They are listed, never hidden.
-6. **Unreadable** folders and entries are counted and up to 10 are listed. The exit
-   code stays 0. Entries that vanish during the walk are ignored.
+5. **Other filesystems and btrfs subvolumes** inside are not entered (like
+   `du -x`): it keeps `/proc`, network mounts and snapshots out. Only folders are
+   checked, by `st_dev`. They are listed, never hidden. On Windows mounted
+   volumes are reparse points, so they are `other_entries`.
+6. **Unreadable** folders and entries are counted and up to 10 are listed, and the
+   header then says "at least". The exit code stays 0: nothing was left half done. Entries that vanish during the walk are ignored.
 7. The given folder may be a symlink; it is resolved first.
 
 ## 4. Command
@@ -48,7 +53,7 @@ tree), `--top` 1–1000 (default 10).
 
 - **Largest files:** the `top` largest by size on disk.
 - **Largest folders:** by total size, the root left out. A folder is skipped when
-  one direct subfolder holds more than half of it, because that subfolder says
+  one direct subfolder holds 90% or more of it, because that subfolder says
   more. Folders can still be inside one another.
 - **Tree:** folders down to `depth`. Under each folder, at most `top`, largest
   first; below the first level only those with at least 1% of the total. The
@@ -63,6 +68,7 @@ JSON `data` (paths relative to `source`, lossless codec):
  "totals": {"files": 3, "folders": 2, "other_entries": 0, "hard_links": 0,
             "disk_bytes": 24576, "apparent_bytes": 20000},
  "overhead_bytes": 8192,
+ "own_bytes": 4096,
  "categories": [{"category": "video", "files": 1, "disk_bytes": 12288}],
  "largest_folders": [{"path": "a/b", "disk_bytes": 1, "files": 1}],
  "largest_files": [{"path": "a/x.mp4", "disk_bytes": 1, "apparent_bytes": 1}],
@@ -75,9 +81,11 @@ JSON `data` (paths relative to `source`, lossless codec):
 
 - `categories`: only the ones with files, largest first.
 - `tree` is a flat list in display order, not nested: parsers limit nesting.
-  `own_bytes` is what is directly in that folder. `smaller` on an entry sums its
+  `own_bytes` is what is directly in that folder plus the folder itself; the
+  top-level one is the root's. `smaller` on an entry sums its
   subfolders left out by `top` or 1%; it is absent when the subfolders are
-  beyond `depth`. The top-level `smaller` is the root's.
+  beyond `depth`. The top-level `smaller` is the root's, absent with `--depth 0`.
+- `totals.folders` leaves out the root and mount points, and includes unreadable folders.
 
 Human output puts numbers first so odd or wide names cannot break the columns:
 

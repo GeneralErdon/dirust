@@ -1,6 +1,6 @@
 //! Atomic rename that never replaces an existing entry.
 //!
-//! The only module allowed to use `unsafe` (FFI), one `// SAFETY:` per block.
+//! With `disk`, the only module allowed to use `unsafe` (FFI), one `// SAFETY:` per block.
 
 use std::io;
 use std::path::Path;
@@ -72,7 +72,7 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Absolute, backslash-separated, `\\?\`-prefixed, NUL-terminated UTF-16.
 #[cfg(windows)]
-fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(super) fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let absolute = std::path::absolute(path)?;
     let wide: Vec<u16> = absolute

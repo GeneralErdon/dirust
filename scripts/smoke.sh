@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual end-to-end check of dirust (M1 safety core, M2 organize, M2b AI templates) in a throwaway sandbox.
+# Manual end-to-end check of dirust (M1 safety core, M2 organize, M2b AI templates, M3 usage) in a throwaway sandbox.
 # Never touches your real files or your real journal.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -103,5 +103,15 @@ find "$AI" | sort
 step "17. organize -R -t by-type respeta lo colocado a mano"
 expect "$("$BIN" --json organize "$AI" -t by-type -R --yes | get 'd["data"]["skipped"]["by_reason"]["hand_placed"]')" 1
 [ -f "$AI/Recuerdos/Boda/nota suelta.txt" ]
+# M3: usage.
+USE="$SANDBOX/Uso"
+mkdir -p "$USE/app/node_modules" "$USE/.cache"
+head -c 300000 /dev/urandom > "$USE/app/node_modules/lib.js"
+head -c 100000 /dev/urandom > "$USE/.cache/blob"
+sync -f "$USE"
+step "18. usage: arbol con barras, cuenta ocultos y node_modules"
+"$BIN" usage "$USE"
+step "19. usage --json"
+expect "$("$BIN" --json usage "$USE" --top 1 | get 'd["data"]["totals"]["files"], d["data"]["largest_files"][0]["path"]')" "2 app/node_modules/lib.js"
 echo; echo "== all steps passed"
 echo "== OK. Borra el sandbox con: rm -rf $SANDBOX"
