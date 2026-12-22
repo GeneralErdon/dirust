@@ -1,6 +1,6 @@
 //! Rendering: human text or the `--json` envelope, and stable error codes.
 
-use std::fmt::Write as _;
+use std::fmt::{Display, Write as _};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -45,6 +45,7 @@ pub enum ErrorCode {
     DestNotFound,
     RootIsProject,
     AlreadyExists,
+    InvalidAssignments,
 }
 
 impl ErrorCode {
@@ -72,6 +73,7 @@ impl ErrorCode {
             ErrorCode::DestNotFound => "dest_not_found",
             ErrorCode::RootIsProject => "root_is_project",
             ErrorCode::AlreadyExists => "already_exists",
+            ErrorCode::InvalidAssignments => "invalid_assignments",
         }
     }
 }
@@ -124,9 +126,10 @@ impl CliError {
 
     pub fn exit(&self) -> ExitStatus {
         match self.code {
-            ErrorCode::UsageError | ErrorCode::MissingVariable | ErrorCode::UnknownVariable => {
-                ExitStatus::Usage
-            }
+            ErrorCode::UsageError
+            | ErrorCode::MissingVariable
+            | ErrorCode::UnknownVariable
+            | ErrorCode::InvalidAssignments => ExitStatus::Usage,
             ErrorCode::ConfirmationRequired => ExitStatus::ConfirmationRequired,
             ErrorCode::InvalidPlan
             | ErrorCode::PlanRejected
@@ -328,6 +331,12 @@ impl From<OrganizeError> for CliError {
             }
             OrganizeError::Io { path, .. } => CliError::new(ErrorCode::IoError, message)
                 .with_details(json!({ "path": path_to_json(&path) })),
+            OrganizeError::ProtectedRoot(path) => CliError::new(ErrorCode::PlanRejected, message)
+                .with_details(json!({ "path": path_to_json(&path), "reason": "protected" })),
+            OrganizeError::InvalidAssignments(issues) => {
+                CliError::new(ErrorCode::InvalidAssignments, message)
+                    .with_details(json!({ "issues": issues }))
+            }
         }
     }
 }
@@ -352,7 +361,7 @@ pub fn emit(
             if json_mode {
                 print_json(&json!({ "ok": true, "command": command, "data": success.data }));
             } else if !quiet && !success.human.is_empty() {
-                print_stdout(&success.human);
+                print_stdout(&printable(&success.human));
             }
             success.exit
         }
@@ -364,7 +373,7 @@ pub fn emit(
                     "error": { "code": err.code.as_str(), "message": err.message, "details": err.details },
                 }));
             } else {
-                print_stderr(&format!("error: {}\n", err.message));
+                print_stderr(&printable(&human_error(&err)));
                 if err.code == ErrorCode::ConfirmationRequired {
                     print_stderr(
                         "hint: run it in a terminal to be asked, or pass --yes to approve\n",
@@ -417,6 +426,63 @@ pub fn human_bytes(bytes: u64) -> String {
 /// Above this many actions, the human view shows counts instead of a list.
 const LIST_LIMIT: usize = 50;
 
+/// Whole output with control characters replaced, so nothing in it can send
+/// escape sequences to the terminal. Tabs and line breaks stay; a carriage
+/// return only before a line feed, since alone it overwrites the line.
+pub fn printable(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        let keep = match c {
+            '\n' | '\t' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            c => !c.is_control(),
+        };
+        out.push(if keep { c } else { '\u{fffd}' });
+    }
+    out
+}
+
+/// A path or name inside human text: every control character replaced, line
+/// breaks included, so it cannot fake a line of the output.
+pub fn one_line(name: impl Display) -> String {
+    name.to_string()
+        .chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
+/// Most problems of an assignment file printed for people.
+const MAX_ISSUES: usize = 50;
+
+/// An error for people: the message, then every assignment problem.
+fn human_error(err: &CliError) -> String {
+    let mut out = format!("error: {}\n", err.message);
+    if !matches!(err.code, ErrorCode::InvalidAssignments) {
+        return out;
+    }
+    let issues = err.details["issues"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for issue in issues.iter().take(MAX_ISSUES) {
+        let text = |key: &str| one_line(issue[key].as_str().unwrap_or_default());
+        let _ = match issue["key"].as_str() {
+            Some(key) => writeln!(
+                out,
+                "  {} `{}`: {}",
+                text("code"),
+                one_line(key),
+                text("message")
+            ),
+            None => writeln!(out, "  {}: {}", text("code"), text("message")),
+        };
+    }
+    if issues.len() > MAX_ISSUES {
+        let _ = writeln!(out, "  … and {} more", issues.len() - MAX_ISSUES);
+    }
+    out
+}
+
 /// Human description of a plan (stderr for prompts, stdout for dry runs).
 pub fn human_plan(plan: &Plan) -> String {
     let s = plan.summary();
@@ -443,9 +509,16 @@ pub fn human_plan(plan: &Plan) -> String {
 /// One-line description of an action.
 pub fn describe(action: &Action) -> String {
     match action {
-        Action::CreateDir { path } => format!("create folder {}", path.display()),
-        Action::Move { from, to, .. } => format!("move {} -> {}", from.display(), to.display()),
-        Action::RemoveEmptyDir { path } => format!("remove empty folder {}", path.display()),
+        Action::CreateDir { path } => format!("create folder {}", one_line(path.display())),
+        Action::Move { from, to, .. } => format!(
+            "move {} -> {}",
+            one_line(from.display()),
+            one_line(to.display())
+        ),
+        Action::RemoveEmptyDir { path } => {
+            format!("remove empty folder {}", one_line(path.display()))
+        }
+        Action::Pin { path, .. } => format!("keep {} (placed by hand)", one_line(path.display())),
         _ => "unknown action".to_owned(),
     }
 }

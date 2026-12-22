@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manual end-to-end check of dirust (M1 safety core + M2 organize) in a throwaway sandbox.
+# Manual end-to-end check of dirust (M1 safety core, M2 organize, M2b AI templates) in a throwaway sandbox.
 # Never touches your real files or your real journal.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -74,4 +74,34 @@ echo "0 movimientos"
 step "13. undo --yes"
 "$BIN" undo --yes
 find "$ORG" | sort
-echo; echo "== OK. Borra el sandbox con: rm -rf $SANDBOX"
+
+# M2b: scan, leftovers, assignments, hand placements.
+AI="$SANDBOX/Fotos"
+mkdir -p "$AI"
+for d in 12 13 14; do echo "boda $d" > "$AI/2023-05-$d Boda.jpg"; done
+echo "playa" > "$AI/2023-06-01 Playa.jpg"; echo "nota" > "$AI/nota suelta.txt"
+touch -d '2 hours ago' "$AI"/*
+cat > "$SANDBOX/fotos.toml" <<'TOML'
+name = "fotos"
+[[rules]]
+match = { name = "{year:d4}-{month:d2}-{day:d2} {event:a}" }
+path = "{year}/{event}"
+TOML
+get() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+expect() { [ "$1" = "$2" ] || { echo "esperaba '$2', hubo '$1'"; exit 1; }; echo "ok: $1"; }
+step "14. scan --json trae name_shapes con patron"
+expect "$("$BIN" --json scan "$AI" | get 'd["data"]["name_shapes"][0]["pattern"]')" '{n0:d4}-{n1:d2}-{n2:d2} {w0:a}'
+step "15. organize --leftovers: solo sobra la nota"
+expect "$("$BIN" --json organize "$AI" -t "$SANDBOX/fotos.toml" --leftovers --dry-run \
+    | get '[f["path"] for f in d["data"]["leftovers"]["files"]]')" "['nota suelta.txt']"
+step "16. --assign por stdin -> plan revisado -> apply"
+OUT=$(echo '{"version": 1, "assign": {"nota suelta.txt": "Recuerdos/Boda"}}' \
+    | "$BIN" --json organize "$AI" -t "$SANDBOX/fotos.toml" --assign -) && exit 1 || echo "exit $?"
+"$BIN" apply "$(printf '%s' "$OUT" | get 'd["error"]["details"]["plan_file"]')" --yes
+[ -f "$AI/Recuerdos/Boda/nota suelta.txt" ] && [ -f "$AI/2023/Boda/2023-05-12 Boda.jpg" ]
+find "$AI" | sort
+step "17. organize -R -t by-type respeta lo colocado a mano"
+expect "$("$BIN" --json organize "$AI" -t by-type -R --yes | get 'd["data"]["skipped"]["by_reason"]["hand_placed"]')" 1
+[ -f "$AI/Recuerdos/Boda/nota suelta.txt" ]
+echo; echo "== all steps passed"
+echo "== OK. Borra el sandbox con: rm -rf $SANDBOX"

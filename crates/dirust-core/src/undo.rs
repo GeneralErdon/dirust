@@ -1,6 +1,6 @@
 //! Build the plan that reverses a journaled operation.
 
-use crate::execute::validate::expected_undo_actions;
+use crate::execute::validate::{expected_undo_actions, has_pins_to_release};
 use crate::journal::{ActionStatus, Journal, JournalError, OperationId};
 use crate::plan::{OperationKind, PLAN_FORMAT_VERSION, Plan};
 
@@ -26,6 +26,8 @@ pub enum UndoError {
 
 /// Plan reversing `target` (or the latest undoable operation): inverses of its
 /// `done` actions not yet reversed, in reverse order, with roots and dest swapped.
+/// The plan has no actions when the operation only remembered hand placements;
+/// applying it forgets them.
 pub fn build_undo_plan(journal: &Journal, target: Option<OperationId>) -> Result<Plan, UndoError> {
     let target = match target {
         Some(id) => id,
@@ -48,7 +50,7 @@ pub fn build_undo_plan(journal: &Journal, target: Option<OperationId>) -> Result
         return Err(UndoError::NothingToUndo);
     }
     let actions = expected_undo_actions(journal, target)?;
-    if actions.is_empty() {
+    if actions.is_empty() && !has_pins_to_release(journal, target)? {
         return Err(UndoError::AlreadyUndone(target));
     }
     let roots = match record.dest {

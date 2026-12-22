@@ -272,6 +272,10 @@ impl Fx {
                 FolderLanguage::En
             },
             protected: self.protected.clone(),
+            assignments: None,
+            assignment_issues: Vec::new(),
+            pins: Default::default(),
+            include_hand_placed: false,
         }
     }
 

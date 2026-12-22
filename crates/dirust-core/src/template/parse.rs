@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use globset::GlobBuilder;
 use toml::{Table, Value};
 
+use super::name_pattern::NamePattern;
 use super::pattern::{PathPattern, PatternIssue};
 use super::{Fallback, Issue, Matcher, Rule, Severity, Template, Var};
 use crate::classify::Category;
@@ -12,7 +13,14 @@ use crate::classify::Category;
 const TOP_KEYS: [&str; 5] = ["name", "description", "vars", "rules", "fallback"];
 const VAR_KEYS: [&str; 3] = ["prompt", "required", "default"];
 const RULE_KEYS: [&str; 2] = ["match", "path"];
-const MATCH_KEYS: [&str; 5] = ["category", "extensions", "glob", "min_size", "max_size"];
+const MATCH_KEYS: [&str; 6] = [
+    "category",
+    "extensions",
+    "glob",
+    "min_size",
+    "max_size",
+    "name",
+];
 const BUILTIN_PLACEHOLDERS: [&str; 7] = [
     "year",
     "month",
@@ -67,6 +75,8 @@ struct RawRule {
     index: usize,
     matcher: Option<Matcher>,
     path: Option<PathPattern>,
+    /// The `match.name` pattern, when present and valid.
+    name: Option<NamePattern>,
 }
 
 #[derive(Default)]
@@ -243,12 +253,14 @@ impl Validator {
                 index,
                 matcher: None,
                 path: None,
+                name: None,
             };
         };
         self.unknown_keys(table, &RULE_KEYS, &location);
+        let mut name = None;
         let matcher = match table.get("match") {
             None => Some(Matcher::default()),
-            Some(Value::Table(m)) => self.matcher(m, &format!("{location}.match")),
+            Some(Value::Table(m)) => self.matcher(m, &format!("{location}.match"), &mut name),
             Some(_) => {
                 self.error(
                     "syntax",
@@ -272,27 +284,33 @@ impl Validator {
             index,
             matcher,
             path,
+            name,
         }
     }
 
-    fn matcher(&mut self, table: &Table, location: &str) -> Option<Matcher> {
+    /// `name_out` receives the `match.name` pattern when it is valid, even
+    /// if other conditions have errors, so its captures can be checked.
+    fn matcher(
+        &mut self,
+        table: &Table,
+        location: &str,
+        name_out: &mut Option<NamePattern>,
+    ) -> Option<Matcher> {
         let before = self.issues.len();
-        for key in table.keys() {
-            if key == "name" {
-                self.error(
-                    "unsupported_in_this_version",
-                    format!("{location}.name"),
-                    "`match.name` (values from file names) arrives in a later version",
-                );
-            } else if !MATCH_KEYS.contains(&key.as_str()) {
-                self.error(
-                    "unknown_key",
-                    format!("{location}.{key}"),
-                    format!("unknown key `{key}` (known: {})", MATCH_KEYS.join(", ")),
-                );
+        self.unknown_keys(table, &MATCH_KEYS, location);
+        let mut matcher = Matcher::default();
+        let name_at = format!("{location}.name");
+        if let Some(text) = self.string(table, "name", &name_at) {
+            match NamePattern::parse(text) {
+                Ok(p) => *name_out = Some(p),
+                Err(issues) => {
+                    for PatternIssue { code, message } in issues {
+                        self.error(code, &name_at, message);
+                    }
+                }
             }
         }
-        let mut matcher = Matcher::default();
+        matcher.name = name_out.clone();
         if let Some(value) = table.get("category") {
             let at = format!("{location}.category");
             for key in self.string_list(value, &at) {
@@ -419,19 +437,50 @@ impl Validator {
     fn check_variables(&mut self, vars: &[Var], rules: &[RawRule], fallback: Option<&Fallback>) {
         let declared: BTreeSet<&str> = vars.iter().map(|v| v.name.as_str()).collect();
         let mut used = BTreeSet::new();
-        let mut patterns: Vec<(String, &PathPattern)> = rules
+        let rule_captures: Vec<Vec<&str>> = rules
             .iter()
-            .filter_map(|r| {
+            .map(|r| r.name.iter().flat_map(NamePattern::capture_names).collect())
+            .collect();
+        let mut patterns: Vec<(String, &PathPattern, Option<&Vec<&str>>)> = rules
+            .iter()
+            .zip(&rule_captures)
+            .filter_map(|(r, caps)| {
                 r.path
                     .as_ref()
-                    .map(|p| (format!("rules[{}].path", r.index), p))
+                    .map(|p| (format!("rules[{}].path", r.index), p, Some(caps)))
             })
             .collect();
         if let Some(Fallback::Path(p)) = fallback {
-            patterns.push(("fallback.path".to_owned(), p));
+            patterns.push(("fallback.path".to_owned(), p, None));
         }
-        for (location, pattern) in patterns {
+        let no_captures = Vec::new();
+        for rule in rules {
+            let Some(name) = &rule.name else { continue };
+            for capture in name.capture_names().filter(|c| declared.contains(c)) {
+                self.error(
+                    "capture_shadows_variable",
+                    format!("rules[{}].match.name", rule.index),
+                    format!("the capture `{capture}` has the name of a declared variable; rename one of them"),
+                );
+            }
+            let dates = name.date_captures();
+            if let (true, Some(path)) = (dates.year, &rule.path) {
+                let (month, day) = path.uses_month_day();
+                if (month && !dates.month) || (day && !dates.day) {
+                    self.error(
+                        "date_capture_incomplete",
+                        format!("rules[{}].path", rule.index),
+                        "the date comes from the file name here, so every date placeholder in the path needs its capture (`{month:d2}`, `{day:d2}`)",
+                    );
+                }
+            }
+        }
+        for (location, pattern, captures) in patterns {
+            let captures = captures.unwrap_or(&no_captures);
             for var in pattern.variables() {
+                if captures.contains(&var) {
+                    continue;
+                }
                 used.insert(var.to_owned());
                 if !declared.contains(var) {
                     self.error(

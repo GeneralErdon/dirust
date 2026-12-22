@@ -86,6 +86,7 @@ impl Env {
             from,
             to: self.sorted.join(name),
             stamp,
+            pinned: false,
         }
     }
 
@@ -534,6 +535,7 @@ fn truncated_journal_never_lets_a_move_go_unrecorded() {
                     .join(from.file_name().unwrap()),
                 from,
                 stamp,
+                pinned: false,
             });
         }
         let plan = env.write_plan_as(&format!("p{round}.json"), &env.plan(actions));
@@ -559,6 +561,7 @@ fn truncated_journal_never_lets_a_move_go_unrecorded() {
         from: env.root.join("a.txt"),
         to: env.sorted.join("a.txt"),
         stamp: RealFs.entry(&env.root.join("a.txt")).unwrap().1,
+        pinned: false,
     }]));
     let (code, v) = json(
         env.cmd().args(["--json", "apply"]).arg(&plan).arg("--yes"),
@@ -871,6 +874,7 @@ fn non_utf8_paths_round_trip_through_the_binary() {
             from: from.clone(),
             to: to.clone(),
             stamp,
+            pinned: false,
         },
     ]));
     assert!(fs::read_to_string(&plan).unwrap().contains("unix_bytes"));
@@ -895,6 +899,7 @@ fn non_utf8_paths_round_trip_through_the_binary() {
             from,
             to: outside,
             stamp,
+            pinned: false,
         }]),
     );
     let v = expect_err(

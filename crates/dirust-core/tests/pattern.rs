@@ -15,6 +15,7 @@ fn ctx<'a>(lang: FolderLanguage, vars: &'a BTreeMap<String, String>) -> RenderCt
         ext: Some("jpg"),
         stem: Some("photo"),
         vars,
+        captures: &[],
     }
 }
 
@@ -131,7 +132,8 @@ fn variables_and_flags_are_reported() {
 #[test]
 fn shape_matches_any_date() {
     let v = BTreeMap::new();
-    let c = ctx(FolderLanguage::En, &v);
+    let mut c = ctx(FolderLanguage::En, &v);
+    c.date = None; // metadata dates are wildcards
     let p = PathPattern::parse("{year}/{month:02}-{month_name}").unwrap();
     let f = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert!(p.matches_shape(&f(&["2019", "11-November"]), &c));
@@ -149,7 +151,8 @@ fn shape_matches_any_date() {
 #[test]
 fn shape_requires_exact_non_date_segments() {
     let v = BTreeMap::new();
-    let c = ctx(FolderLanguage::En, &v);
+    let mut c = ctx(FolderLanguage::En, &v);
+    c.date = None; // metadata dates are wildcards
     let p = PathPattern::parse("{category}/{year}").unwrap();
     let f = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert!(p.matches_shape(&f(&["images", "2020"]), &c));
@@ -159,7 +162,8 @@ fn shape_requires_exact_non_date_segments() {
 #[test]
 fn shape_of_spanish_month_names() {
     let v = BTreeMap::new();
-    let c = ctx(FolderLanguage::Es, &v);
+    let mut c = ctx(FolderLanguage::Es, &v);
+    c.date = None; // metadata dates are wildcards
     let p = PathPattern::parse("{year}/{month:02}-{month_name}").unwrap();
     let f = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert!(p.matches_shape(&f(&["2019", "09-septiembre"]), &c));
@@ -200,5 +204,68 @@ fn trailing_dot_literal_still_matches_shape() {
     let c = ctx(FolderLanguage::En, &v);
     let p = PathPattern::parse("{year}.").unwrap();
     assert_eq!(p.render(&c).unwrap(), ["2024"]);
-    assert!(p.matches_shape(&["2019".to_owned()], &c));
+    let mut wild = c;
+    wild.date = None;
+    assert!(p.matches_shape(&["2019".to_owned()], &wild));
+    assert!(p.matches_shape(&["2024".to_owned()], &c));
+}
+
+#[test]
+fn captures_render_and_flag_segments() {
+    let vars = BTreeMap::new();
+    let caps = vec![("supplier", "Acme".to_owned())];
+    let mut c = ctx(FolderLanguage::En, &vars);
+    c.captures = &caps;
+    let r = PathPattern::parse("Invoices/{supplier}/{year}")
+        .unwrap()
+        .render_checked(&c)
+        .unwrap();
+    assert_eq!(r.segments, ["Invoices", "Acme", "2024"]);
+    assert_eq!(r.captured, [false, true, false]);
+    assert!(!r.changed);
+    let r = PathPattern::parse("Docs/{stem}.{ext}")
+        .unwrap()
+        .render_checked(&c)
+        .unwrap();
+    assert_eq!(r.captured, [false, true]);
+}
+
+#[test]
+fn captures_win_over_vars() {
+    let vars = vars(&[("event", "from-var")]);
+    let caps = vec![("event", "from-name".to_owned())];
+    let mut c = ctx(FolderLanguage::En, &vars);
+    c.captures = &caps;
+    assert_eq!(
+        PathPattern::parse("{event}").unwrap().render(&c).unwrap(),
+        ["from-name"]
+    );
+    let r = PathPattern::parse("{event}")
+        .unwrap()
+        .render_checked(&ctx(FolderLanguage::En, &vars))
+        .unwrap();
+    assert_eq!(r.captured, [false]);
+}
+
+#[test]
+fn shape_compares_date_exactly_when_given() {
+    let vars = BTreeMap::new();
+    let caps = vec![("event", "Wedding".to_owned())];
+    let mut c = ctx(FolderLanguage::En, &vars);
+    c.captures = &caps;
+    c.date = Some(date(2024, 5, 12));
+    let p = PathPattern::parse("{year}/{event}").unwrap();
+    assert!(!p.matches_shape(&["2023".to_owned(), "Wedding".to_owned()], &c));
+    assert!(p.matches_shape(&["2024".to_owned(), "wedding".to_owned()], &c));
+}
+
+#[test]
+fn shape_wildcards_without_date() {
+    let vars = BTreeMap::new();
+    let mut c = ctx(FolderLanguage::En, &vars);
+    c.date = None;
+    let p = PathPattern::parse("{year}/{month:02}").unwrap();
+    assert!(p.matches_shape(&["2023".to_owned(), "07".to_owned()], &c));
+    assert!(p.matches_shape(&["1999".to_owned(), "12".to_owned()], &c));
+    assert!(!p.matches_shape(&["2023".to_owned(), "7".to_owned()], &c));
 }

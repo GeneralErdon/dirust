@@ -26,6 +26,7 @@ fn one_applied_op(env: &Env) {
                 stamp: RealFs.entry(&from).unwrap().1,
                 from,
                 to: sorted.join("a.txt"),
+                pinned: false,
             },
         ],
     };

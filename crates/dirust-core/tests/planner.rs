@@ -66,6 +66,10 @@ fn req(t: &T, dest: &Path, template: &str, lang: FolderLanguage) -> OrganizeRequ
         min_age: Duration::from_secs(60),
         lang,
         protected: protected(&t.base),
+        assignments: None,
+        assignment_issues: Vec::new(),
+        pins: Default::default(),
+        include_hand_placed: false,
     }
 }
 
@@ -523,4 +527,456 @@ fn dest_elsewhere_and_spanish_names() {
         Action::Move { to, .. } => assert_eq!(to, &out.join("Imágenes/a.jpg")),
         other => panic!("{other:?}"),
     }
+}
+
+// ---- M2b: captures, name dates, rule counts, leftovers, unsafe targets ----
+
+fn req_text(t: &T, dest: &Path, text: &str) -> OrganizeRequest {
+    let mut r = req(t, dest, "by-type", FolderLanguage::En);
+    r.template = parse_template(text).unwrap().0;
+    r.template_label = "custom".to_owned();
+    r
+}
+
+const INVOICES: &str = r#"
+name = "inv"
+[[rules]]
+match = { name = "Invoice_{supplier}_{year:d4}-{month:d2}", extensions = ["pdf"] }
+path  = "Invoices/{supplier}/{year}"
+"#;
+
+const EVENTS: &str = r#"
+name = "ev"
+[[rules]]
+match = { name = "{year:d4}-{month:d2}-{day:d2} {event}", category = "image" }
+path  = "{year}/{event}"
+"#;
+
+#[test]
+fn capture_builds_folder() {
+    let t = world();
+    old_file(&t.src.join("Invoice_Acme_2024-03.pdf"), b"x");
+    let r = req_text(&t, &t.src, INVOICES);
+    let calls = AtomicUsize::new(0);
+    let dates = |_: &ScannedFile, _: Category| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Some((date(2020, 1, 1), DateSource::Modified))
+    };
+    let (p, report) = organize_plan_with(&r, &RealFs, SystemTime::now(), &dates).unwrap();
+    assert_eq!(
+        moves(&t, &p),
+        [mv(
+            "Invoice_Acme_2024-03.pdf",
+            "Invoices/Acme/2024/Invoice_Acme_2024-03.pdf"
+        )]
+    );
+    assert_eq!(report.date_sources, BTreeMap::from([(DateSource::Name, 1)]));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(report.rule_counts, [1]);
+}
+
+#[test]
+fn case_variants_of_capture_share_folder() {
+    let t = world();
+    old_file(&t.src.join("Invoice_ACME_2024-01.pdf"), b"1");
+    old_file(&t.src.join("Invoice_Acme_2024-02.pdf"), b"2");
+    let (p, _) = plan(&req_text(&t, &t.src, INVOICES));
+    assert_eq!(
+        creates(&t, &p),
+        ["Invoices", "Invoices/ACME", "Invoices/ACME/2024"]
+    );
+    let targets: Vec<String> = moves(&t, &p).into_iter().map(|(_, to)| to).collect();
+    assert_eq!(
+        targets,
+        [
+            "Invoices/ACME/2024/Invoice_ACME_2024-01.pdf",
+            "Invoices/ACME/2024/Invoice_Acme_2024-02.pdf"
+        ]
+    );
+}
+
+#[test]
+fn nfd_name_captures_nfc_value() {
+    let t = world();
+    old_file(&t.src.join("2023-05-12 Cafe\u{301}.jpg"), b"x");
+    let (p, _) = plan(&req_text(&t, &t.src, EVENTS));
+    let created = creates(&t, &p);
+    assert_eq!(created, ["2023", "2023/Caf\u{e9}"]);
+    assert!(created[1].as_bytes().ends_with("Caf\u{e9}".as_bytes()));
+}
+
+#[test]
+fn name_date_already_placed_is_exact() {
+    let t = world();
+    old_file(&t.src.join("2023/Wedding/2024-05-12 Wedding.jpg"), b"x");
+    old_file(&t.src.join("2024/Wedding/2024-05-13 Wedding.jpg"), b"y");
+    let mut r = req_text(&t, &t.src, EVENTS);
+    r.recursive = true;
+    let (p, report) = plan(&r);
+    assert_eq!(
+        moves(&t, &p),
+        [mv(
+            "2023/Wedding/2024-05-12 Wedding.jpg",
+            "2024/Wedding/2024-05-12 Wedding.jpg"
+        )]
+    );
+    assert_eq!(report.already_placed, 1);
+}
+
+#[test]
+fn invalid_name_date_falls_through() {
+    let t = world();
+    old_file(&t.src.join("2023-02-30 x.jpg"), b"x");
+    let text = format!("{EVENTS}\n[[rules]]\nmatch = {{}}\npath = \"{{category}}\"\n");
+    let (p, report) = plan(&req_text(&t, &t.src, &text));
+    assert_eq!(
+        moves(&t, &p),
+        [mv("2023-02-30 x.jpg", "Images/2023-02-30 x.jpg")]
+    );
+    assert_eq!(report.rule_counts, [0, 1]);
+}
+
+#[test]
+fn year_above_next_year_falls_through() {
+    let t = world();
+    old_file(&t.src.join("2999-01-01 x.jpg"), b"x");
+    let text = format!("{EVENTS}\n[[rules]]\nmatch = {{}}\npath = \"{{category}}\"\n");
+    let (_, report) = plan(&req_text(&t, &t.src, &text));
+    assert_eq!(report.rule_counts, [0, 1]);
+}
+
+#[test]
+fn captured_dot_segment_is_unsafe() {
+    let t = world();
+    old_file(&t.src.join("Invoice_.git_2024-01.pdf"), b"x");
+    let (p, report) = plan(&req_text(&t, &t.src, INVOICES));
+    assert!(creates(&t, &p).is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [(
+            "Invoice_.git_2024-01.pdf".to_owned(),
+            SkipReason::UnsafeTarget
+        )]
+    );
+}
+
+#[test]
+fn captured_marker_name_is_unsafe() {
+    let t = world();
+    let suppliers = [
+        "Makefile",
+        "Makefile.",
+        "Makefile ",
+        "a.sln",
+        "X.app.",
+        "cargo.TOML",
+        ".dirust-tmp-1",
+    ];
+    for s in suppliers {
+        old_file(
+            &t.src.join(format!("Invoice_{s}_2024-01.pdf")),
+            s.as_bytes(),
+        );
+    }
+    let (p, report) = plan(&req_text(&t, &t.src, INVOICES));
+    assert!(moves(&t, &p).is_empty(), "{:?}", moves(&t, &p));
+    assert_eq!(report.skipped.len(), suppliers.len());
+    assert!(
+        report
+            .skipped
+            .iter()
+            .all(|s| s.reason == SkipReason::UnsafeTarget)
+    );
+}
+
+#[test]
+fn stem_segment_is_checked() {
+    let t = world();
+    old_file(&t.src.join("package.json.bak"), b"x");
+    old_file(&t.src.join("notes.bak"), b"y");
+    let text = "name = \"x\"\n[[rules]]\nmatch = {}\npath = \"Docs/{stem}\"\n";
+    let (p, report) = plan(&req_text(&t, &t.src, text));
+    assert_eq!(moves(&t, &p), [mv("notes.bak", "Docs/notes/notes.bak")]);
+    assert_eq!(
+        skips(&t, &report),
+        [("package.json.bak".to_owned(), SkipReason::UnsafeTarget)]
+    );
+}
+
+#[test]
+fn dest_equal_home_is_not_unsafe() {
+    let t = world();
+    let home = t.base.join("home");
+    fs::create_dir(&home).unwrap();
+    old_file(&home.join("a.jpg"), b"x");
+    fs::create_dir(home.join("Images")).unwrap();
+    let mut r = req(&t, &home, "by-type", FolderLanguage::En);
+    r.source = home;
+    let (p, _) = plan(&r);
+    let n = p
+        .actions
+        .iter()
+        .filter(|a| matches!(a, Action::Move { .. }))
+        .count();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn existing_project_at_dest_is_unsafe() {
+    let t = world();
+    let dest = t.base.join("dest");
+    fs::create_dir_all(dest.join("Images/.git")).unwrap();
+    old_file(&t.src.join("a.jpg"), b"x");
+    let (p, report) = plan(&req(&t, &dest, "by-type", FolderLanguage::En));
+    assert!(moves(&t, &p).is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("a.jpg".to_owned(), SkipReason::UnsafeTarget)]
+    );
+}
+
+#[test]
+fn existing_bundle_or_protected_level_is_unsafe() {
+    let t = world();
+    let dest = t.base.join("dest");
+    fs::create_dir_all(dest.join("Images.app")).unwrap();
+    old_file(&t.src.join("a.jpg"), b"x");
+    let text = "name = \"x\"\n[[rules]]\nmatch = {}\npath = \"Images.app/x\"\n";
+    let (_, report) = plan(&req_text(&t, &dest, text));
+    assert_eq!(
+        skips(&t, &report),
+        [("a.jpg".to_owned(), SkipReason::UnsafeTarget)]
+    );
+    // dest/data is dirust's data dir in `protected()`: its subtree is off limits.
+    let mut r = req_text(
+        &t,
+        &t.base,
+        "name = \"x\"\n[[rules]]\nmatch = {}\npath = \"data/x\"\n",
+    );
+    fs::create_dir_all(t.base.join("data")).unwrap();
+    r.source = t.src.clone();
+    let (_, report) = plan(&r);
+    assert_eq!(
+        skips(&t, &report),
+        [("a.jpg".to_owned(), SkipReason::UnsafeTarget)]
+    );
+}
+
+#[test]
+fn set_value_with_leading_dot_still_allowed() {
+    let t = world();
+    old_file(&t.src.join("a.jpg"), b"x");
+    let text = "name = \"x\"\n[vars.event]\n[[rules]]\nmatch = {}\npath = \"{event}\"\n";
+    let mut r = req_text(&t, &t.src, text);
+    r.vars.insert("event".to_owned(), ".hidden".to_owned());
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("a.jpg", ".hidden/a.jpg")]);
+}
+
+#[test]
+fn leftovers_list_no_rule_and_no_date() {
+    let t = world();
+    old_file(&t.src.join("b.txt"), b"12");
+    old_file(&t.src.join("a.jpg"), b"x");
+    let (_, report) = plan(&req(&t, &t.src, "photos", FolderLanguage::En));
+    let left: Vec<(String, SkipReason, Category, u64)> = report
+        .leftovers
+        .iter()
+        .map(|l| (rel(&t, &l.path), l.reason, l.category, l.size))
+        .collect();
+    assert_eq!(
+        left,
+        [(
+            "b.txt".to_owned(),
+            SkipReason::NoRule,
+            Category::Document,
+            2
+        )]
+    );
+
+    let none = |_: &ScannedFile, _: Category| None;
+    let r = req(&t, &t.src, "by-date", FolderLanguage::En);
+    let (_, report) = organize_plan_with(&r, &RealFs, SystemTime::now(), &none).unwrap();
+    let left: Vec<(String, SkipReason)> = report
+        .leftovers
+        .iter()
+        .map(|l| (rel(&t, &l.path), l.reason))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("a.jpg".to_owned(), SkipReason::NoDate),
+            ("b.txt".to_owned(), SkipReason::NoDate)
+        ]
+    );
+}
+
+// ---- M2b: hand placements ----
+
+fn pinned_req(t: &T, template: &str, file: &Path) -> OrganizeRequest {
+    let mut r = req(t, &t.src, template, FolderLanguage::En);
+    let mut pins = dirust_core::pins::Pins::default();
+    pins.insert(file.to_path_buf(), RealFs.entry(file).unwrap().1);
+    r.pins = pins;
+    r
+}
+
+#[test]
+fn hand_placed_file_is_skipped() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    let (p, report) = plan(&r);
+    assert!(moves(&t, &p).is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("Memories/a.jpg".to_owned(), SkipReason::HandPlaced)]
+    );
+    assert!(report.rule_counts.iter().all(|&c| c == 0));
+}
+
+#[test]
+fn changed_stamp_is_not_hand_placed() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    fs::write(&file, b"edited").unwrap();
+    common::touch_old(&file);
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Images/a.jpg")]);
+}
+
+#[test]
+fn include_hand_placed_moves_it() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    r.include_hand_placed = true;
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Images/a.jpg")]);
+}
+
+#[test]
+fn assignment_overrides_pin() {
+    let t = world();
+    let file = t.src.join("Memories/a.jpg");
+    old_file(&file, b"x");
+    let mut r = pinned_req(&t, "by-type", &file);
+    r.recursive = true;
+    let json = r#"{"version": 1, "assign": {"Memories/a.jpg": "Trips"}}"#;
+    let (a, issues) = dirust_core::organize::assign::Assignments::parse(json.as_bytes()).unwrap();
+    r.assignments = Some(a);
+    r.assignment_issues = issues;
+    let (p, _) = plan(&r);
+    assert_eq!(moves(&t, &p), [mv("Memories/a.jpg", "Trips/a.jpg")]);
+}
+
+#[test]
+fn hand_placed_is_not_a_leftover() {
+    let t = world();
+    let file = t.src.join("a.txt");
+    old_file(&file, b"x");
+    let (_, report) = plan(&pinned_req(&t, "photos", &file));
+    assert!(report.leftovers.is_empty());
+    assert_eq!(
+        skips(&t, &report),
+        [("a.txt".to_owned(), SkipReason::HandPlaced)]
+    );
+}
+
+/// The ` (n)` of a name clash can break the whole pattern; the file still
+/// belongs where it was put.
+#[test]
+fn suffixed_file_in_place_stays_even_if_the_pattern_no_longer_matches() {
+    let t = world();
+    old_file(
+        &t.src
+            .join("Invoices/Acme/2024/Invoice_Acme_2024-03 (1).pdf"),
+        b"x",
+    );
+    let mut r = req_text(&t, &t.src, INVOICES);
+    r.recursive = true;
+    let (plan, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert!(plan.actions.is_empty(), "{plan:?}");
+    assert_eq!(report.already_placed, 1);
+    assert_eq!(report.rule_counts, [1]);
+    assert!(report.leftovers.is_empty());
+}
+
+/// `(2019)` is part of the name, not a clash suffix.
+#[test]
+fn a_year_in_parentheses_is_not_a_clash_suffix() {
+    let t = world();
+    old_file(&t.src.join("Trip/Trip (2019).jpg"), b"x");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"e\"\n[[rules]]\nmatch = { name = \"{event}\" }\npath = \"{event}\"\n",
+    );
+    r.recursive = true;
+    let (plan, _) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert_eq!(plan.summary().moves, 1, "{plan:?}");
+}
+
+/// A broad rule after the specific one also matches the suffixed name; the
+/// file still stays with its unsuffixed twin.
+#[test]
+fn suffixed_file_in_place_is_not_taken_by_a_later_rule() {
+    let t = world();
+    old_file(&t.src.join("Camera/IMG_0001.jpg"), b"a");
+    old_file(&t.src.join("Camera/IMG_0001 (1).jpg"), b"b");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"c\"\n[[rules]]\nmatch = { name = \"IMG_{n0:d4}\" }\npath = \"Camera\"\n[[rules]]\nmatch = { category = \"image\" }\npath = \"Images\"\n",
+    );
+    r.recursive = true;
+    let (plan, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert!(plan.actions.is_empty(), "{plan:?}");
+    assert_eq!(report.rule_counts, [2, 0]);
+}
+
+#[test]
+fn suffixed_file_in_its_stem_folder_stays() {
+    let t = world();
+    old_file(&t.src.join("X/trip/trip (1).jpg"), b"a");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"c\"\n[[rules]]\nmatch = { name = \"{e:a}\" }\npath = \"X/{stem}\"\n",
+    );
+    r.recursive = true;
+    let (_, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert_eq!(report.already_placed, 1);
+    assert!(report.leftovers.is_empty());
 }

@@ -34,6 +34,7 @@ fn crash_with_pending_move() -> Crash {
         from: from.clone(),
         to: to.clone(),
         stamp,
+        pinned: false,
     };
     let plan = Plan {
         format_version: PLAN_FORMAT_VERSION,

@@ -2,6 +2,7 @@
 //! folders with spelling reuse, collisions and duplicates. Free of side
 //! effects: it only reads the filesystem.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -11,11 +12,18 @@ use std::time::SystemTime;
 use jiff::civil::Date;
 use rayon::prelude::*;
 
+use unicode_normalization::UnicodeNormalization;
+
+use super::assign::{AssignIssue, Assignment};
 use super::date::DateSource;
 use super::report::{
-    FOLDER_EXAMPLES, FolderSummary, PlanReport, Renamed, Skip, SkipReason, SourceSummary,
+    AssignReport, AssignSkip, FOLDER_EXAMPLES, FolderSummary, Leftover, PlanReport, Renamed, Skip,
+    SkipReason, SourceSummary,
 };
-use super::scan::{ScanOptions, ScannedDir, ScannedFile, build_exclude, root_project_marker, scan};
+use super::scan::{
+    ScanOptions, ScanResult, ScannedDir, ScannedFile, build_exclude, is_bundle, list_names,
+    project_marker, root_project_marker, scan, unsafe_name,
+};
 use super::{DateFn, OrganizeError, OrganizeRequest};
 use crate::classify::{Category, category_of, extension_lower};
 use crate::fsops::{EntryKind, FileSystem};
@@ -23,7 +31,7 @@ use crate::names::{folder_key, folder_key_os};
 use crate::paths::is_within;
 use crate::plan::{Action, OperationKind, PLAN_FORMAT_VERSION, Plan};
 use crate::template::pattern::{PathPattern, RenderCtx, RenderError};
-use crate::template::{Fallback, Template};
+use crate::template::{Fallback, Template, stem_chars};
 
 /// Longest file name most filesystems accept, in bytes.
 const MAX_NAME_BYTES: usize = 255;
@@ -75,7 +83,9 @@ pub(super) fn plan(
     .map_err(io_err(&source))?;
 
     let mut planner = Planner::new(req, fs, &source, &dest);
+    planner.max_year = max_year(now);
     planner.skipped.extend(scanned.skipped.iter().cloned());
+    planner.resolve_assignments(&scanned);
 
     let jobs: Vec<Job<'_>> = scanned
         .files
@@ -85,25 +95,31 @@ pub(super) fn plan(
     let found: Vec<Option<(Date, DateSource)>> = jobs
         .par_iter()
         .map(|job| {
-            job.pattern
-                .has_date()
-                .then(|| dates(job.file, job.category))
-                .flatten()
+            if !job.pattern.is_some_and(PathPattern::has_date) {
+                return None;
+            }
+            match job.name_date {
+                Some(d) => Some((d, DateSource::Name)),
+                None => dates(job.file, job.category),
+            }
         })
         .collect();
     for (job, date) in jobs.iter().zip(found) {
         planner.place(job, date);
     }
+    if !planner.assign_issues.is_empty() {
+        return Err(OrganizeError::InvalidAssignments(planner.assign_issues));
+    }
     Ok(planner.finish(&scanned.dirs))
 }
 
-enum DirError {
+pub(crate) enum DirError {
     Missing,
     NotADir,
     Io(io::Error),
 }
 
-fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
+pub(crate) fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
     let resolved = fs.canonicalize(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             DirError::Missing
@@ -118,13 +134,32 @@ fn resolve_dir(fs: &dyn FileSystem, path: &Path) -> Result<PathBuf, DirError> {
     }
 }
 
+/// The last year a name date may have: next year, in UTC.
+fn max_year(now: SystemTime) -> i16 {
+    jiff::Timestamp::try_from(now)
+        .map(|t| {
+            jiff::tz::TimeZone::UTC
+                .to_datetime(t)
+                .year()
+                .saturating_add(1)
+        })
+        .unwrap_or(i16::MAX)
+}
+
 /// A file that needs a target.
 struct Job<'a> {
     file: &'a ScannedFile,
     category: Category,
-    pattern: &'a PathPattern,
+    /// The rule or fallback path; `None` for an assigned file.
+    pattern: Option<&'a PathPattern>,
+    /// The assignment placing this file by hand.
+    assigned: Option<&'a Assignment>,
     /// From the fallback path.
     fallback: bool,
+    /// Values the rule's `match.name` captured.
+    captures: Vec<(&'a str, String)>,
+    /// The date captured from the name, when the rule captures `year`.
+    name_date: Option<Date>,
 }
 
 /// Names in one directory, grouped by folder key, plus the ` (n)` family
@@ -133,6 +168,8 @@ struct Job<'a> {
 struct Listing {
     names: HashMap<String, Vec<OsString>>,
     families: HashMap<String, Vec<String>>,
+    /// The directory holds a project marker: nothing may move into it.
+    opaque: bool,
 }
 
 impl Listing {
@@ -190,6 +227,84 @@ struct Planner<'a> {
     date_sources: BTreeMap<DateSource, usize>,
     no_rule_extensions: BTreeMap<String, usize>,
     renamed: Vec<Renamed>,
+    /// Upper bound for years captured from names.
+    max_year: i16,
+    /// Whether any rule needs the file's stem.
+    needs_stem: bool,
+    rule_counts: Vec<usize>,
+    leftovers: Vec<Leftover>,
+    /// Assigned files by absolute path.
+    assigned: HashMap<PathBuf, &'a Assignment>,
+    assign_report: Option<AssignReport>,
+    assign_issues: Vec<AssignIssue>,
+}
+
+/// What the scan did with an entry.
+enum Scanned {
+    /// Index into `ScanResult::files`.
+    File(usize),
+    /// Left alone.
+    Skipped(SkipReason),
+}
+
+/// Scanned entries by assignment key, and folder listings read on demand.
+#[derive(Default)]
+struct KeyIndex {
+    exact: HashMap<String, Scanned>,
+    /// NFC key → the exact keys it stands for.
+    nfc: HashMap<String, Vec<String>>,
+    listings: HashMap<PathBuf, HashSet<OsString>>,
+}
+
+/// What an assignment key names.
+enum KeyTarget {
+    /// The scanned file at this index.
+    File(usize),
+    /// An entry the scan left alone: the file stays.
+    Skip(SkipReason),
+    /// A problem with the key.
+    Issue(&'static str, String),
+}
+
+/// `path` below `base` as `/`-joined components; `None` when not UTF-8.
+fn rel_key(path: &Path, base: &Path) -> Option<String> {
+    let rel = path.strip_prefix(base).ok()?;
+    let mut out = String::new();
+    for c in rel.components() {
+        let Component::Normal(name) = c else {
+            return None;
+        };
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(name.to_str()?);
+    }
+    Some(out)
+}
+
+const KEY_HINT: &str = "write paths relative to the folder, as --leftovers prints them";
+
+/// Problems a key has on its own, before any filesystem access.
+fn key_problem(key: &str) -> Option<String> {
+    if key.is_empty() {
+        return Some("the key is empty".to_owned());
+    }
+    if key.starts_with('/') || key.starts_with("./") {
+        return Some(format!("`{key}`: {KEY_HINT}"));
+    }
+    if key.split('/').any(|c| matches!(c, "" | "." | "..")) {
+        return Some(format!(
+            "`{key}` has an empty, `.` or `..` part; {KEY_HINT}"
+        ));
+    }
+    if cfg!(windows) {
+        let b = key.as_bytes();
+        let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+        if drive || key.contains('\\') {
+            return Some(format!("`{key}`: {KEY_HINT}"));
+        }
+    }
+    None
 }
 
 /// A target folder: where it is, the levels to create, and whether the
@@ -226,7 +341,237 @@ impl<'a> Planner<'a> {
             date_sources: BTreeMap::new(),
             no_rule_extensions: BTreeMap::new(),
             renamed: Vec::new(),
+            max_year: i16::MAX,
+            needs_stem: req.template.rules.iter().any(|r| r.matcher.uses_name()),
+            rule_counts: vec![0; req.template.rules.len()],
+            leftovers: Vec::new(),
+            assigned: HashMap::new(),
+            assign_report: None,
+            assign_issues: Vec::new(),
         }
+    }
+
+    /// Match every assignment key to a scanned file (spec §8.2); problems
+    /// go to `assign_issues`, skipped entries to the assignment report.
+    fn resolve_assignments(&mut self, scanned: &ScanResult) {
+        let Some(assignments) = &self.req.assignments else {
+            return;
+        };
+        let assignments: &'a super::assign::Assignments = assignments;
+        self.assign_issues
+            .extend(self.req.assignment_issues.iter().cloned());
+        let mut report = AssignReport::default();
+        let mut keys = KeyIndex::default();
+        let files = scanned
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (&f.path, Scanned::File(i)));
+        let skips = scanned
+            .skipped
+            .iter()
+            .map(|s| (&s.path, Scanned::Skipped(s.reason)));
+        for (path, entry) in files.chain(skips) {
+            if let Some(key) = rel_key(path, self.source) {
+                keys.nfc
+                    .entry(key.nfc().collect())
+                    .or_default()
+                    .push(key.clone());
+                keys.exact.insert(key, entry);
+            }
+        }
+        for a in assignments.iter() {
+            match self.resolve_key(&a.key, &mut keys) {
+                KeyTarget::File(i) => {
+                    self.assigned.insert(scanned.files[i].path.clone(), a);
+                }
+                KeyTarget::Skip(reason) => report.skipped.push(AssignSkip {
+                    key: a.key.clone(),
+                    reason,
+                }),
+                KeyTarget::Issue(code, message) => {
+                    self.assign_issues
+                        .push(AssignIssue::new(code, Some(&a.key), message));
+                }
+            }
+        }
+        self.assign_report = Some(report);
+    }
+
+    /// Exact names win over normalization variants, whether the scan took
+    /// the file, skipped it or never listed it: a key never moves a file
+    /// other than the one it spells.
+    fn resolve_key(&self, key: &str, keys: &mut KeyIndex) -> KeyTarget {
+        if let Some(message) = key_problem(key) {
+            return KeyTarget::Issue("not_found", message);
+        }
+        if !self.req.recursive && key.contains('/') {
+            return KeyTarget::Issue(
+                "not_found",
+                format!("`{key}` is inside a subfolder; add -R to place files from subfolders"),
+            );
+        }
+        if let Some(target) = self.scanned_key(key, keys) {
+            return target;
+        }
+        if let Some(target) = self.walk_key(key, keys) {
+            return target;
+        }
+        let key_nfc: String = key.nfc().collect();
+        match keys.nfc.get(&key_nfc).map(Vec::as_slice) {
+            Some([one]) => {
+                if let Some(target) = self.scanned_key(one, keys) {
+                    return target;
+                }
+            }
+            Some(many @ [_, _, ..]) => {
+                let names: Vec<String> = many.iter().map(|k| format!("{k:?}")).collect();
+                return KeyTarget::Issue(
+                    "ambiguous_key",
+                    format!(
+                        "`{key}` matches several files that differ only in Unicode normalization: {}; write the exact name",
+                        names.join(", ")
+                    ),
+                );
+            }
+            _ => {}
+        }
+        KeyTarget::Issue(
+            "not_found",
+            format!("no file `{key}`; re-run with --leftovers for the exact paths"),
+        )
+    }
+
+    /// A key the scan listed, or one below a folder it skipped.
+    fn scanned_key(&self, key: &str, keys: &KeyIndex) -> Option<KeyTarget> {
+        match keys.exact.get(key) {
+            Some(Scanned::File(i)) => return Some(KeyTarget::File(*i)),
+            Some(Scanned::Skipped(reason)) => {
+                return Some(match self.fs.entry(&self.source.join(key)) {
+                    Ok((EntryKind::Dir, _)) => {
+                        KeyTarget::Issue("not_a_file", format!("`{key}` is a folder, not a file"))
+                    }
+                    _ => KeyTarget::Skip(*reason),
+                });
+            }
+            None => {}
+        }
+        key.match_indices('/')
+            .find_map(|(at, _)| match keys.exact.get(&key[..at]) {
+                Some(Scanned::Skipped(reason)) => Some(KeyTarget::Skip(*reason)),
+                _ => None,
+            })
+    }
+
+    /// Find a key the scan never listed, one exact name at a time, so a
+    /// wrong-case key is not found even on case-insensitive disks.
+    fn walk_key(&self, key: &str, keys: &mut KeyIndex) -> Option<KeyTarget> {
+        let mut path = self.source.to_path_buf();
+        for part in key.split('/') {
+            let names = match keys.listings.entry(path.clone()) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(
+                    list_names(&path)
+                        .map(HashSet::from_iter)
+                        .unwrap_or_default(),
+                ),
+            };
+            if !names.contains(OsStr::new(part)) {
+                return None;
+            }
+            path.push(part);
+        }
+        match self.fs.entry(&path) {
+            Ok((EntryKind::File, _)) => Some(KeyTarget::Skip(SkipReason::Excluded)),
+            Ok((EntryKind::Dir, _)) => Some(KeyTarget::Issue(
+                "not_a_file",
+                format!("`{key}` is a folder, not a file"),
+            )),
+            Ok(_) => Some(KeyTarget::Skip(SkipReason::NotARegularFile)),
+            Err(_) => None,
+        }
+    }
+
+    /// Whether some rule matches the file (for the `overrides` count).
+    fn any_rule_matches(
+        &self,
+        name: &OsStr,
+        stem: Option<&[char]>,
+        category: Category,
+        size: u64,
+    ) -> bool {
+        self.template.rules.iter().any(|r| {
+            r.matcher
+                .match_captures(name, stem, category, size, self.max_year)
+                .is_some()
+        })
+    }
+
+    /// An assigned file stays where it is.
+    fn assign_skip(&mut self, file: &ScannedFile, key: &str, reason: SkipReason) {
+        self.skip(&file.path, reason);
+        if let Some(report) = &mut self.assign_report {
+            report.skipped.push(AssignSkip {
+                key: key.to_owned(),
+                reason,
+            });
+        }
+    }
+
+    /// Place an assigned file in its folder (spec §8.4).
+    fn place_assigned(&mut self, job: &Job<'_>, a: &Assignment) {
+        let file = job.file;
+        let Some(name) = file.path.file_name() else {
+            return;
+        };
+        let folder = match self.resolve_folder(&a.segments) {
+            Ok(folder) => folder,
+            Err(SkipReason::UnsafeTarget | SkipReason::TargetDirBlocked) => {
+                self.assign_issues.push(AssignIssue::new(
+                    "invalid_target",
+                    Some(&a.key),
+                    format!(
+                        "`{}` is inside a project, bundle or protected folder, or a file is in the way",
+                        a.segments.join("/")
+                    ),
+                ));
+                return;
+            }
+            Err(reason) => return self.assign_skip(file, &a.key, reason),
+        };
+        if file.path.parent() == Some(folder.path.as_path()) {
+            self.already_placed += 1;
+            if let Some(report) = &mut self.assign_report {
+                report.already_placed += 1;
+            }
+            self.moves.push(Action::Pin {
+                path: file.path.clone(),
+                stamp: file.stamp,
+            });
+            return;
+        }
+        let (target, renamed) = match self.choose_target(file, name, &folder) {
+            Ok(choice) => choice,
+            Err(reason) => return self.assign_skip(file, &a.key, reason),
+        };
+        if path_too_long(&target) {
+            return self.assign_skip(file, &a.key, SkipReason::PathTooLong);
+        }
+        if let Some(report) = &mut self.assign_report {
+            report.planned += 1;
+        }
+        self.commit(job, folder, target, renamed, false, None);
+    }
+
+    /// Skip a file the plan leaves without a place; it is also a leftover.
+    fn leave(&mut self, file: &ScannedFile, category: Category, reason: SkipReason) {
+        self.skip(&file.path, reason);
+        self.leftovers.push(Leftover {
+            path: file.path.clone(),
+            reason,
+            category,
+            size: file.stamp.size,
+        });
     }
 
     fn skip(&mut self, path: &Path, reason: SkipReason) {
@@ -252,6 +597,7 @@ impl<'a> Planner<'a> {
             ext,
             stem: stem_of(file),
             vars: &self.req.vars,
+            captures: &[],
         }
     }
 
@@ -265,18 +611,73 @@ impl<'a> Planner<'a> {
         let category = category_of(name);
         let size = file.stamp.size;
         let template: &'f Template = self.template;
-        let (pattern, fallback) = match template
-            .rules
-            .iter()
-            .find(|r| r.matcher.matches(name, category, size))
+        let stem = if self.needs_stem {
+            stem_chars(name)
+        } else {
+            None
+        };
+        if let Some(&assigned) = self.assigned.get(&file.path) {
+            if self.any_rule_matches(name, stem.as_deref(), category, size)
+                && let Some(report) = &mut self.assign_report
+            {
+                report.overrides += 1;
+            }
+            return Some(Job {
+                file,
+                category,
+                pattern: None,
+                assigned: Some(assigned),
+                fallback: false,
+                captures: Vec::new(),
+                name_date: None,
+            });
+        }
+        if !self.req.include_hand_placed && self.req.pins.is_hand_placed(&file.path, file.stamp) {
+            self.skip(&file.path, SkipReason::HandPlaced);
+            return None;
+        }
+        let max_year = self.max_year;
+        let find_rule = |stem: Option<&[char]>| {
+            template.rules.iter().enumerate().find_map(|(i, rule)| {
+                rule.matcher
+                    .match_captures(name, stem, category, size, max_year)
+                    .map(|caps| (i, rule, caps))
+            })
+        };
+        let found = find_rule(stem.as_deref());
+        // The ` (n)` dirust adds on a name clash is not part of the name: a
+        // file already where its name without it belongs stays there, unless
+        // an earlier rule wants the full name.
+        if let Some(base) = stem.as_deref().and_then(without_suffix)
+            && let Some((i, rule, caps)) = find_rule(Some(base))
+            && found.as_ref().is_none_or(|(j, _, _)| *j >= i)
+            && rule.matcher.uses_name()
         {
-            Some(rule) => (&rule.path, false),
+            let date = caps.date.filter(|_| rule.captures_date());
+            // Bytes, not NFC characters: ` (n)` is ASCII, `{stem}` is raw.
+            let raw = stem_of(file).and_then(|s| s.rfind(" (").map(|at| &s[..at]));
+            if self.in_place(file, raw, category, &rule.path, &caps.values, date) {
+                self.rule_counts[i] += 1;
+                self.already_placed += 1;
+                return None;
+            }
+        }
+        let (pattern, fallback, captures, name_date) = match found {
+            Some((i, rule, caps)) => {
+                self.rule_counts[i] += 1;
+                let name_date = if rule.captures_date() {
+                    caps.date
+                } else {
+                    None
+                };
+                (&rule.path, false, caps.values, name_date)
+            }
             None => match &template.fallback {
-                Fallback::Path(pattern) => (pattern, true),
+                Fallback::Path(pattern) => (pattern, true, Vec::new(), None),
                 Fallback::Skip => {
                     let ext = extension_lower(name).unwrap_or_default();
                     *self.no_rule_extensions.entry(ext).or_default() += 1;
-                    self.skip(&file.path, SkipReason::NoRule);
+                    self.leave(file, category, SkipReason::NoRule);
                     return None;
                 }
             },
@@ -285,33 +686,57 @@ impl<'a> Planner<'a> {
             self.skip(&file.path, SkipReason::InvalidName);
             return None;
         }
-        let parent = file.path.parent()?;
-        if is_within(parent, self.dest) {
-            let segments = relative_segments(parent, self.dest);
-            let ext = extension_lower(name);
-            let ctx = self.ctx(file, category, ext.as_deref());
-            if pattern.matches_shape(&segments, &ctx) {
-                self.already_placed += 1;
-                return None;
-            }
+        if self.in_place(file, stem_of(file), category, pattern, &captures, name_date) {
+            self.already_placed += 1;
+            return None;
         }
         Some(Job {
             file,
             category,
-            pattern,
+            pattern: Some(pattern),
+            assigned: None,
             fallback,
+            captures,
+            name_date,
         })
+    }
+
+    /// Whether the file already sits in a folder `pattern` would pick for
+    /// `stem`.
+    fn in_place(
+        &self,
+        file: &ScannedFile,
+        stem: Option<&str>,
+        category: Category,
+        pattern: &PathPattern,
+        captures: &[(&str, String)],
+        name_date: Option<Date>,
+    ) -> bool {
+        let (Some(parent), Some(name)) = (file.path.parent(), file.path.file_name()) else {
+            return false;
+        };
+        if !is_within(parent, self.dest) {
+            return false;
+        }
+        let ext = extension_lower(name);
+        let mut ctx = self.ctx(file, category, ext.as_deref());
+        ctx.stem = stem;
+        ctx.captures = captures;
+        ctx.date = name_date;
+        pattern.matches_shape(&relative_segments(parent, self.dest), &ctx)
     }
 
     fn place(&mut self, job: &Job<'_>, date: Option<(Date, DateSource)>) {
         let file = job.file;
-        let date_source = if job.pattern.has_date() {
+        let pattern = match (job.pattern, job.assigned) {
+            (Some(pattern), _) => pattern,
+            (None, Some(a)) => return self.place_assigned(job, a),
+            (None, None) => return,
+        };
+        let date_source = if pattern.has_date() {
             match date {
                 Some((_, source)) => Some(source),
-                None => {
-                    self.skip(&file.path, SkipReason::NoDate);
-                    return;
-                }
+                None => return self.leave(file, job.category, SkipReason::NoDate),
             }
         } else {
             None
@@ -322,15 +747,27 @@ impl<'a> Planner<'a> {
         let ext = extension_lower(name);
         let mut ctx = self.ctx(file, job.category, ext.as_deref());
         ctx.date = date.map(|(d, _)| d);
-        let (segments, changed) = match job.pattern.render_checked(&ctx) {
+        ctx.captures = &job.captures;
+        let rendered = match pattern.render_checked(&ctx) {
             Ok(rendered) => rendered,
             Err(RenderError::MissingName) => return self.skip(&file.path, SkipReason::InvalidName),
-            Err(RenderError::MissingDate) => return self.skip(&file.path, SkipReason::NoDate),
+            Err(RenderError::MissingDate) => {
+                return self.leave(file, job.category, SkipReason::NoDate);
+            }
             // Unreachable when vars come from `resolve_vars`.
             Err(RenderError::MissingVariable(_)) => {
-                return self.skip(&file.path, SkipReason::NoRule);
+                return self.leave(file, job.category, SkipReason::NoRule);
             }
         };
+        let from_name_unsafe = rendered
+            .captured
+            .iter()
+            .zip(&rendered.segments)
+            .any(|(captured, segment)| *captured && unsafe_name(segment));
+        if from_name_unsafe {
+            return self.skip(&file.path, SkipReason::UnsafeTarget);
+        }
+        let (segments, changed) = (rendered.segments, rendered.changed);
         let folder = match self.resolve_folder(&segments) {
             Ok(folder) => folder,
             Err(reason) => return self.skip(&file.path, reason),
@@ -352,9 +789,16 @@ impl<'a> Planner<'a> {
     fn listing(&mut self, dir: &Path) -> Option<&Listing> {
         if !self.listings.contains_key(dir) {
             let listing = std::fs::read_dir(dir).ok().and_then(|entries| {
-                let mut listing = Listing::default();
-                for entry in entries {
-                    listing.insert(entry.ok()?.file_name());
+                let names = entries
+                    .map(|e| e.map(|e| e.file_name()))
+                    .collect::<io::Result<Vec<OsString>>>()
+                    .ok()?;
+                let mut listing = Listing {
+                    opaque: project_marker(&names).is_some(),
+                    ..Listing::default()
+                };
+                for name in names {
+                    listing.insert(name);
                 }
                 Some(listing)
             });
@@ -390,6 +834,14 @@ impl<'a> Planner<'a> {
                     let candidate = path.join(&chosen);
                     match self.fs.entry(&candidate) {
                         Ok((EntryKind::Dir, _)) => {
+                            // An existing level below dest: never into a
+                            // bundle, a project or a protected folder.
+                            if is_bundle(&chosen)
+                                || self.req.protected.is_protected(&candidate)
+                                || self.listing(&candidate).is_some_and(|l| l.opaque)
+                            {
+                                return Err(SkipReason::UnsafeTarget);
+                            }
                             path = candidate;
                             continue;
                         }
@@ -578,7 +1030,7 @@ impl<'a> Planner<'a> {
         acc.files += 1;
         acc.bytes = acc.bytes.saturating_add(file.stamp.size);
         acc.new |= folder.new;
-        acc.special |= job.fallback || changed;
+        acc.special |= job.fallback || changed || job.assigned.is_some();
         let example = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -601,6 +1053,7 @@ impl<'a> Planner<'a> {
             from: file.path.clone(),
             to: target,
             stamp: file.stamp,
+            pinned: job.assigned.is_some(),
         });
     }
 
@@ -720,6 +1173,17 @@ impl<'a> Planner<'a> {
             no_rule_extensions: self.no_rule_extensions,
             renamed: self.renamed,
             removed_dirs,
+            rule_counts: self.rule_counts,
+            assigned: self.assign_report.map(|mut a| {
+                a.skipped.sort_by(|x, y| x.key.cmp(&y.key));
+                a.total = a.planned + a.already_placed + a.skipped.len();
+                a
+            }),
+            leftovers: {
+                let mut leftovers = self.leftovers;
+                leftovers.sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
+                leftovers
+            },
         };
         (plan, report)
     }
@@ -764,6 +1228,23 @@ fn anchor_with_ancestors<'p>(path: &'p Path, anchored: &mut HashSet<&'p Path>) {
             break;
         }
     }
+}
+
+/// The stem without a ` (n)` clash suffix. At most 3 digits, so a year as in
+/// `Trip (2019)` stays part of the name.
+fn without_suffix(stem: &[char]) -> Option<&[char]> {
+    let inner = stem.strip_suffix(&[')'])?;
+    let digits = inner
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    if !(1..=3).contains(&digits) {
+        return None;
+    }
+    inner[..inner.len() - digits]
+        .strip_suffix(&[' ', '('])
+        .filter(|base| !base.is_empty())
 }
 
 /// The key with one ` (n)` suffix removed (`a (2).jpg` → `a.jpg`), or

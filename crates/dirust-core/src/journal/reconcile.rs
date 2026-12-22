@@ -77,7 +77,9 @@ fn resolve(
     row: &ActionRecord,
 ) -> (ActionStatus, Option<FileStamp>, &'static str) {
     match &row.action {
-        Action::Move { from, to, stamp } => {
+        Action::Move {
+            from, to, stamp, ..
+        } => {
             let from_present = present(fs, from);
             let tmp = to
                 .parent()
@@ -115,6 +117,12 @@ fn resolve(
                 (ActionStatus::Done, None, "dir_removed")
             }
         }
+        Action::Pin { path, stamp } => match fs.entry(path) {
+            Ok((EntryKind::File, now)) if now == *stamp => {
+                (ActionStatus::Done, Some(now), "pin_recorded")
+            }
+            _ => (ActionStatus::Skipped, None, "pin_changed"),
+        },
     }
 }
 

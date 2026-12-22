@@ -116,6 +116,10 @@ impl W {
             min_age: Duration::from_secs(60),
             lang: FolderLanguage::En,
             protected: self.protected.clone(),
+            assignments: None,
+            assignment_issues: Vec::new(),
+            pins: Default::default(),
+            include_hand_placed: false,
         }
     }
 
@@ -507,6 +511,7 @@ fn shape_matching_adjacent_numbers_is_bounded() {
             ext: Some("jpg"),
             stem: Some("a"),
             vars: &vars,
+            captures: &[],
         };
         pattern.matches_shape(&folder, &ctx)
     });

@@ -61,6 +61,7 @@ fn builtin_by_type_routes_every_category() {
             ext: None,
             stem: None,
             vars: &vars,
+            captures: &[],
         };
         assert_eq!(
             rule.path.render(&ctx).unwrap(),
@@ -151,7 +152,7 @@ name = "bad"
 colour = "red"
 
 [[rules]]
-match = { glob = "[a", min_size = "ten", name = "{x}_*" }
+match = { glob = "[a", min_size = "ten", name = "{x" }
 path = "{event}/x"
 "#;
     let issues = parse_template(text).expect_err("invalid");
@@ -162,7 +163,7 @@ path = "{event}/x"
             "invalid_glob",
             "undeclared_variable",
             "invalid_size",
-            "unsupported_in_this_version",
+            "invalid_name_pattern",
         ])
     );
     let at = |code: &str| {
@@ -176,7 +177,7 @@ path = "{event}/x"
     assert_eq!(at("unknown_key"), "colour");
     assert_eq!(at("invalid_glob"), "rules[0].match.glob");
     assert_eq!(at("invalid_size"), "rules[0].match.min_size");
-    assert_eq!(at("unsupported_in_this_version"), "rules[0].match.name");
+    assert_eq!(at("invalid_name_pattern"), "rules[0].match.name");
     assert_eq!(at("undeclared_variable"), "rules[0].path");
     assert!(issues.iter().all(|i| i.severity == Severity::Error));
 }
@@ -373,4 +374,165 @@ fn create_never_overwrites_and_checks_name() {
     let photos = store.load("photos").unwrap();
     assert_eq!(mine.name, "mine");
     assert_eq!(mine.rules.len(), photos.rules.len());
+}
+
+const INVOICE_TEMPLATE: &str = r#"
+name = "mine"
+
+[[rules]]
+match = { name = "Invoice_{supplier}_{year:d4}-{month:d2}", extensions = ["pdf"] }
+path  = "Invoices/{supplier}/{year}"
+
+[[rules]]
+match = { name = "{year:d4}-{month:d2}-{day:d2} {event}", category = "image" }
+path  = "{year}/{event}"
+"#;
+
+#[test]
+fn name_match_is_supported() {
+    let (_t, warnings) = parse_template(INVOICE_TEMPLATE).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn capture_used_in_other_rule_is_undeclared() {
+    let text = r#"
+name = "x"
+[[rules]]
+match = { name = "{supplier}_{n:d2}" }
+path = "{supplier}"
+[[rules]]
+match = { category = "image" }
+path = "{supplier}"
+[fallback]
+path = "{n}"
+"#;
+    let issues = parse_template(text).unwrap_err();
+    let undeclared: Vec<&str> = issues
+        .iter()
+        .filter(|i| i.code == "undeclared_variable")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert_eq!(undeclared, ["rules[1].path", "fallback.path"]);
+}
+
+#[test]
+fn capture_shadows_variable_is_reported() {
+    let text = r#"
+name = "x"
+[vars.event]
+[[rules]]
+match = { name = "{event}_{n:d2}" }
+path = "{event}"
+"#;
+    let issues = parse_template(text).unwrap_err();
+    let issue = issues
+        .iter()
+        .find(|i| i.code == "capture_shadows_variable")
+        .unwrap();
+    assert_eq!(issue.location, "rules[0].match.name");
+}
+
+#[test]
+fn path_month_without_month_capture_is_incomplete() {
+    for path in ["{year}/{month}", "{year}/{month_name}", "{year}/{day}"] {
+        let text = format!(
+            "name = \"x\"\n[[rules]]\nmatch = {{ name = \"{{year:d4}}_{{w}}\" }}\npath = \"{path}\"\n"
+        );
+        let issues = parse_template(&text).unwrap_err();
+        let issue = issues
+            .iter()
+            .find(|i| i.code == "date_capture_incomplete")
+            .unwrap_or_else(|| panic!("{path}: {issues:?}"));
+        assert_eq!(issue.location, "rules[0].path");
+    }
+    // With the captures, the same paths are fine.
+    let ok = "name = \"x\"\n[[rules]]\nmatch = { name = \"{year:d4}-{month:d2}-{day:d2}_{w}\" }\npath = \"{year}/{month_name}/{day}/{w}\"\n";
+    parse_template(ok).unwrap();
+}
+
+#[test]
+fn match_star_is_catch_all() {
+    let text = r#"
+name = "x"
+[[rules]]
+match = { name = "*" }
+path = "a"
+[[rules]]
+match = { category = "image" }
+path = "b"
+"#;
+    let (_t, warnings) = parse_template(text).unwrap();
+    assert_eq!(codes(&warnings), BTreeSet::from(["unreachable_rule"]));
+}
+
+#[test]
+fn name_pattern_issue_location() {
+    let text = "name = \"x\"\n[[rules]]\nmatch = { name = \"{a}{b}\" }\npath = \"a\"\n";
+    let issues = parse_template(text).unwrap_err();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].code, "ambiguous_split");
+    assert_eq!(issues[0].location, "rules[0].match.name");
+}
+
+#[test]
+fn matcher_returns_captures() {
+    let (t, _) = parse_template(INVOICE_TEMPLATE).unwrap();
+    let name = OsStr::new("Invoice_Acme_2024-03.pdf");
+    let stem = dirust_core::template::name_pattern::nfc_chars("Invoice_Acme_2024-03");
+    let caps = t.rules[0]
+        .matcher
+        .match_captures(name, Some(&stem), Category::Document, 1, 2027)
+        .unwrap();
+    assert_eq!(caps.values, vec![("supplier", "Acme".to_owned())]);
+    assert_eq!(caps.date, Some(jiff::civil::date(2024, 3, 1)));
+    assert!(t.rules[0].captures_date());
+    // Wrong extension: no match.
+    assert!(
+        t.rules[0]
+            .matcher
+            .match_captures(
+                OsStr::new("Invoice_Acme_2024-03.txt"),
+                Some(&stem),
+                Category::Document,
+                1,
+                2027
+            )
+            .is_none()
+    );
+    // The bool wrapper agrees.
+    assert!(t.rules[0].matcher.matches(name, Category::Document, 1));
+}
+
+#[test]
+fn path_with_name_class_names_padding_syntax() {
+    let text = "name = \"x\"\n[[rules]]\nmatch = {}\npath = \"{month:d2}\"\n";
+    let issues = parse_template(text).unwrap_err();
+    let issue = issues
+        .iter()
+        .find(|i| i.location == "rules[0].path")
+        .unwrap();
+    assert_eq!(issue.code, "syntax");
+    assert!(issue.message.contains(":02"), "{}", issue.message);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_never_matches_name_rule() {
+    use std::os::unix::ffi::OsStrExt;
+    let text = "name = \"x\"\n[[rules]]\nmatch = { name = \"{w}\" }\npath = \"{w}\"\n[[rules]]\nmatch = { name = \"*\" }\npath = \"all\"\n";
+    let (t, _) = parse_template(text).unwrap();
+    let name = OsStr::from_bytes(b"caf\xe9.jpg");
+    assert!(
+        t.rules[0]
+            .matcher
+            .match_captures(name, None, Category::Image, 1, 2027)
+            .is_none()
+    );
+    assert!(
+        t.rules[1]
+            .matcher
+            .match_captures(name, None, Category::Image, 1, 2027)
+            .is_some()
+    );
 }

@@ -501,6 +501,10 @@ fn real_planner_over_hostile_media() {
                 data_dir: base.join("data"),
             },
         ),
+        assignments: None,
+        assignment_issues: Vec::new(),
+        pins: Default::default(),
+        include_hand_placed: false,
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {

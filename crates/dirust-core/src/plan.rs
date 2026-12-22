@@ -100,6 +100,19 @@ pub enum Action {
         to: PathBuf,
         /// Expected size and mtime of `from`.
         stamp: FileStamp,
+        /// Placed by hand (an assignment): the journal remembers the target
+        /// so later runs leave it alone. Omitted from JSON when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pinned: bool,
+    },
+    /// Remember a hand-placed file that already sits where it was assigned.
+    /// Touches nothing on disk.
+    Pin {
+        /// The file.
+        #[serde(with = "crate::pathcodec::serde_path")]
+        path: PathBuf,
+        /// Expected size and mtime.
+        stamp: FileStamp,
     },
     /// Remove a directory only if it is empty.
     RemoveEmptyDir {
@@ -113,7 +126,10 @@ impl Action {
     /// Whether this action needs the PIN confirmation (trash/delete).
     pub fn is_destructive(&self) -> bool {
         match self {
-            Action::CreateDir { .. } | Action::Move { .. } | Action::RemoveEmptyDir { .. } => false,
+            Action::CreateDir { .. }
+            | Action::Move { .. }
+            | Action::RemoveEmptyDir { .. }
+            | Action::Pin { .. } => false,
         }
     }
 }
@@ -149,6 +165,8 @@ pub struct PlanSummary {
     pub remove_dirs: usize,
     /// Total bytes of the files to move.
     pub bytes_moved: u64,
+    /// Number of `Pin` actions (hand-placed files already in place).
+    pub pins: usize,
 }
 
 /// Errors reading a plan.
@@ -181,6 +199,14 @@ impl Plan {
         Ok(serde_json::from_str(json)?)
     }
 
+    /// Whether the plan places files by hand (pinned moves or pins); such a
+    /// plan is never auto-approved.
+    pub fn has_pinned_moves(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, Action::Move { pinned: true, .. } | Action::Pin { .. }))
+    }
+
     /// Whether any action needs the PIN confirmation.
     pub fn is_destructive(&self) -> bool {
         self.actions.iter().any(Action::is_destructive)
@@ -198,6 +224,7 @@ impl Plan {
                         s.bytes_moved = s.bytes_moved.saturating_add(stamp.size);
                     }
                     Action::RemoveEmptyDir { .. } => s.remove_dirs += 1,
+                    Action::Pin { .. } => s.pins += 1,
                 }
                 s
             })

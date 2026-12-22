@@ -29,11 +29,13 @@ fn sample_plan() -> Plan {
                 from: "/home/ana/Downloads/a.pdf".into(),
                 to: "/home/ana/Sorted/2024/a.pdf".into(),
                 stamp: stamp(10),
+                pinned: false,
             },
             Action::Move {
                 from: "/home/ana/Downloads/b.jpg".into(),
                 to: "/home/ana/Sorted/2024/b.jpg".into(),
                 stamp: stamp(5),
+                pinned: false,
             },
             Action::RemoveEmptyDir {
                 path: "/home/ana/Downloads/old".into(),
@@ -138,7 +140,8 @@ fn summary_counts_actions() {
             create_dirs: 1,
             moves: 2,
             remove_dirs: 1,
-            bytes_moved: 15
+            bytes_moved: 15,
+            pins: 0
         }
     );
     assert!(!plan.is_destructive());

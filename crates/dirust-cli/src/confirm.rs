@@ -5,6 +5,8 @@ use std::io::{self, BufRead, IsTerminal, Write};
 
 use dirust_core::plan::Plan;
 
+use crate::output::printable;
+
 /// Result of asking for approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
@@ -36,7 +38,8 @@ pub fn interactive(no_input: bool) -> bool {
 }
 
 /// Approve `plan`. Order: destructive plans never; `--yes`; nobody to ask;
-/// `auto_approve` (interactive and not `--json` only); otherwise print
+/// `auto_approve` (interactive, not `--json`, and no hand placements in the
+/// plan); otherwise print
 /// `preview` and ask y/N on stderr, so stdout stays clean.
 pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
     if plan.is_destructive() {
@@ -48,7 +51,7 @@ pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
     if !interactive(opts.no_input) {
         return Approval::NeedsConfirmation;
     }
-    if opts.auto_approve && !opts.json {
+    if opts.auto_approve && !opts.json && !plan.has_pinned_moves() {
         return Approval::Approved;
     }
     if ask(&format!(
@@ -64,7 +67,7 @@ pub fn approve(plan: &Plan, preview: &str, opts: ApprovalOpts) -> Approval {
 /// Print `prompt` on stderr and read a yes/no answer (default no).
 pub fn ask(prompt: &str) -> bool {
     let mut err = io::stderr().lock();
-    let _ = write!(err, "{prompt}");
+    let _ = write!(err, "{}", printable(prompt));
     let _ = err.flush();
     drop(err);
     let mut answer = String::new();

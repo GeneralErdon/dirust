@@ -65,6 +65,7 @@ fn mv(from: &Path, to: &Path) -> Action {
         from: from.to_path_buf(),
         to: to.to_path_buf(),
         stamp: STAMP,
+        pinned: false,
     }
 }
 
@@ -391,6 +392,7 @@ fn undo_must_mirror_the_journal() {
                 from: da.clone(),
                 to: a.clone(),
                 stamp: after,
+                pinned: false,
             },
             Action::RemoveEmptyDir { path: d.clone() },
         ],
@@ -412,6 +414,7 @@ fn undo_must_mirror_the_journal() {
             from: da.clone(),
             to: elsewhere,
             stamp: after,
+            pinned: false,
         }],
     );
     assert!(matches!(
@@ -428,6 +431,7 @@ fn undo_must_mirror_the_journal() {
                 from: da.clone(),
                 to: a.clone(),
                 stamp: after,
+                pinned: false,
             },
         ],
     );
@@ -443,6 +447,7 @@ fn undo_must_mirror_the_journal() {
             from: da,
             to: a,
             stamp: STAMP,
+            pinned: false,
         }],
     );
     assert!(matches!(

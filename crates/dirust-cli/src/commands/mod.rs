@@ -7,8 +7,9 @@ use dirust_core::config::Config;
 use dirust_core::execute::validate::validate;
 use dirust_core::execute::{ActionOutcome, ApplyContext, ApplyReport, apply};
 use dirust_core::fsops::RealFs;
-use dirust_core::journal::OperationStatus;
+use dirust_core::journal::{Journal, OperationStatus};
 use dirust_core::paths::{AppDirs, ProtectedPaths, home_dir};
+use dirust_core::pins::Pins;
 use dirust_core::plan::Plan;
 use dirust_core::progress::{CancelToken, Event, ProgressSink};
 use dirust_core::session::Session;
@@ -17,12 +18,13 @@ use serde_json::{Value, json};
 use crate::cli::Command;
 use crate::confirm::{Approval, ApprovalOpts, approve};
 use crate::exit::ExitStatus;
-use crate::output::{CliError, ErrorCode, Success, describe, human_plan, print_stderr};
+use crate::output::{CliError, ErrorCode, Success, describe, print_stderr};
 
 pub mod apply;
 pub mod config;
 pub mod history;
 pub mod organize;
+pub mod scan;
 pub mod template;
 pub mod undo;
 
@@ -36,6 +38,12 @@ pub struct Ctx {
 /// Run one subcommand.
 pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
     match command {
+        Command::Scan {
+            dir,
+            recursive,
+            exclude,
+            no_examples,
+        } => scan::run(dir, *recursive, exclude, *no_examples),
         Command::Organize {
             dir,
             template,
@@ -47,6 +55,9 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
             dry_run,
             plan_out,
             detail,
+            leftovers,
+            assign,
+            include_hand_placed,
             yes,
         } => organize::run(
             ctx,
@@ -61,6 +72,9 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
                 dry_run: *dry_run,
                 plan_out: plan_out.as_deref(),
                 detail: *detail,
+                leftovers: *leftovers,
+                assign: assign.as_deref(),
+                include_hand_placed: *include_hand_placed,
                 yes: *yes,
             },
         ),
@@ -79,8 +93,8 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
 
 /// Standard dirs, the protected set and the config for this user.
 ///
-/// Only commands that change files (`apply`, `undo`, `organize`) build it:
-/// `history`, `config` and `template` never load the config, so a broken
+/// Commands that read or change folders (`scan`, `organize`, `apply`, `undo`)
+/// build it: `history`, `config` and `template` never load the config, so a broken
 /// config can still be inspected and repaired with dirust.
 pub struct Engine {
     pub dirs: AppDirs,
@@ -98,6 +112,15 @@ impl Engine {
             protected,
             config,
         })
+    }
+
+    /// Hand placements from earlier runs, read without a lock. No journal
+    /// means none.
+    pub fn pins(&self) -> Result<Pins, CliError> {
+        Ok(Journal::open_read_only(&self.dirs.journal_path())?
+            .map(|journal| journal.pins())
+            .transpose()?
+            .unwrap_or_default())
     }
 
     /// Approval options for this run.
@@ -158,10 +181,11 @@ pub fn approve_and_apply(
     engine: &Engine,
     session: &mut Session,
     plan: &Plan,
+    preview: &str,
     yes: bool,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
-    match approve(plan, &human_plan(plan), engine.approval(ctx, yes)) {
+    match approve(plan, preview, engine.approval(ctx, yes)) {
         Approval::Approved => {}
         Approval::NeedsConfirmation => {
             return Err(CliError::new(
@@ -172,8 +196,17 @@ pub fn approve_and_apply(
         }
         Approval::Declined => return Err(declined()),
     }
+    prune_pins(session, plan);
     let report = apply_approved(ctx, engine, session, plan)?;
     Ok(render_report(plan, &report, session))
+}
+
+/// Forget hand placements under the plan's roots and destination whose
+/// files changed. Housekeeping: a failure is ignored.
+pub fn prune_pins(session: &mut Session, plan: &Plan) {
+    let mut under = plan.roots.clone();
+    under.extend(plan.dest.iter().cloned());
+    let _ = session.journal_mut().prune_stale_pins(&RealFs, &under);
 }
 
 /// The error for a plan the user said no to.

@@ -16,8 +16,9 @@ use crate::paths::ProtectedPaths;
 use crate::plan::Plan;
 use crate::template::Template;
 
+pub mod assign;
 pub mod date;
-mod planner;
+pub(crate) mod planner;
 pub mod report;
 pub mod scan;
 
@@ -50,6 +51,16 @@ pub struct OrganizeRequest {
     pub lang: FolderLanguage,
     /// Paths never touched.
     pub protected: ProtectedPaths,
+    /// Files placed by hand (`--assign`), checked against the scan.
+    pub assignments: Option<assign::Assignments>,
+    /// Per-entry problems [`assign::Assignments::parse`] found; reported
+    /// together with the key problems the planner finds.
+    pub assignment_issues: Vec<assign::AssignIssue>,
+    /// Files placed by hand earlier (from the journal); skipped as
+    /// `hand_placed` while unchanged.
+    pub pins: crate::pins::Pins,
+    /// Treat hand-placed files like any other file.
+    pub include_hand_placed: bool,
 }
 
 /// Why no plan could be built.
@@ -64,6 +75,9 @@ pub enum OrganizeError {
     /// The destination does not exist or is not a folder.
     #[error("destination does not exist or is not a directory: {}", .0.display())]
     DestNotFound(PathBuf),
+    /// The source is protected (a system folder, dirust's own data…).
+    #[error("the folder is protected and is never organized: {}", .0.display())]
+    ProtectedRoot(PathBuf),
     /// The source is itself a project or repository.
     #[error("the folder is a project (contains `{marker}`); organizing it would break it")]
     RootIsProject {
@@ -78,6 +92,9 @@ pub enum OrganizeError {
         /// Why.
         reason: String,
     },
+    /// The assignment file has problems; nothing was planned.
+    #[error("the assignments file has {} problem(s)", .0.len())]
+    InvalidAssignments(Vec<assign::AssignIssue>),
     /// Reading the source failed.
     #[error("cannot read {}: {source}", path.display())]
     Io {

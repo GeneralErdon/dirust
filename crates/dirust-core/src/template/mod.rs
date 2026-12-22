@@ -3,17 +3,19 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use globset::GlobSet;
 use serde::Serialize;
 
 use crate::classify::{Category, extension_lower};
 
+pub mod name_pattern;
 mod parse;
 pub mod pattern;
 pub mod store;
 
+use name_pattern::{Captures, NamePattern};
 pub use parse::{parse_size, parse_template};
 use pattern::PathPattern;
 
@@ -54,6 +56,25 @@ pub struct Rule {
     pub path: PathPattern,
 }
 
+impl Rule {
+    /// Whether the rule's `match.name` captures `year`, so the file's date
+    /// comes from its name.
+    pub fn captures_date(&self) -> bool {
+        self.matcher
+            .name
+            .as_ref()
+            .is_some_and(|n| n.date_captures().year)
+    }
+
+    /// Capture names of the rule's `match.name`, in pattern order.
+    pub fn capture_names(&self) -> impl Iterator<Item = &str> {
+        self.matcher
+            .name
+            .iter()
+            .flat_map(NamePattern::capture_names)
+    }
+}
+
 /// What happens to files no rule matches.
 #[derive(Debug, Clone)]
 pub enum Fallback {
@@ -71,36 +92,78 @@ pub struct Matcher {
     glob: Option<GlobSet>,
     min_size: Option<u64>,
     max_size: Option<u64>,
+    name: Option<NamePattern>,
 }
 
 impl Matcher {
-    /// Whether a file with this name, category and size matches.
+    /// Whether a file with this name, category and size matches. Name
+    /// captures are checked with no upper bound on years.
     pub fn matches(&self, name: &OsStr, category: Category, size: u64) -> bool {
+        let stem = self.name.as_ref().and_then(|_| stem_chars(name));
+        self.match_captures(name, stem.as_deref(), category, size, i16::MAX)
+            .is_some()
+    }
+
+    /// Match a file and return what `match.name` captured (empty without a
+    /// name pattern). `stem` is the NFC stem from [`stem_chars`], computed
+    /// once per file; `None` for a name that is not valid UTF-8, which never
+    /// matches a name pattern other than `*`. Years above `max_year` are
+    /// rejected.
+    pub fn match_captures(
+        &self,
+        name: &OsStr,
+        stem: Option<&[char]>,
+        category: Category,
+        size: u64,
+        max_year: i16,
+    ) -> Option<Captures<'_>> {
         if !self.categories.is_empty() && !self.categories.contains(&category) {
-            return false;
+            return None;
         }
         if !self.extensions.is_empty() {
-            let Some(ext) = extension_lower(name) else {
-                return false;
-            };
+            let ext = extension_lower(name)?;
             if !self.extensions.contains(&ext) {
-                return false;
+                return None;
             }
         }
         if self.glob.as_ref().is_some_and(|g| !g.is_match(name)) {
-            return false;
+            return None;
         }
-        self.min_size.is_none_or(|min| size >= min) && self.max_size.is_none_or(|max| size <= max)
+        if !(self.min_size.is_none_or(|min| size >= min)
+            && self.max_size.is_none_or(|max| size <= max))
+        {
+            return None;
+        }
+        match &self.name {
+            None => Some(Captures::default()),
+            Some(p) if p.is_match_all() => Some(Captures::default()),
+            Some(p) => p.match_stem(stem?, max_year),
+        }
     }
 
-    /// Whether the matcher has no conditions at all.
+    /// Whether the matcher has a `match.name` condition other than `*`, so
+    /// callers must pass the stem.
+    pub fn uses_name(&self) -> bool {
+        self.name.as_ref().is_some_and(|n| !n.is_match_all())
+    }
+
+    /// Whether the matcher has no conditions at all (`match.name = "*"`
+    /// counts as no condition).
     pub fn is_catch_all(&self) -> bool {
         self.categories.is_empty()
             && self.extensions.is_empty()
             && self.glob.is_none()
             && self.min_size.is_none()
             && self.max_size.is_none()
+            && self.name.as_ref().is_none_or(NamePattern::is_match_all)
     }
+}
+
+/// The NFC stem of a file name (the name without its last extension), as
+/// [`Matcher::match_captures`] takes it; `None` when not valid UTF-8.
+pub fn stem_chars(name: &OsStr) -> Option<Vec<char>> {
+    let stem = Path::new(name).file_stem()?.to_str()?;
+    Some(name_pattern::nfc_chars(stem))
 }
 
 /// Severity of a validation issue.

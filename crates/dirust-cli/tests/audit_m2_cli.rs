@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{Env, json, old_file};
+use common::{Env, json, old_file, pty_or_skip, pty_run};
 use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_dirust");
@@ -1208,97 +1208,6 @@ fn organize_json_stays_small_for_many_files() {
 }
 
 // ------------------------------------------------ interactive (PTY)
-
-const PTY_DRIVER: &str = r#"
-import json, os, pty, select, subprocess, sys, time
-args = json.loads(sys.argv[1])
-answer = sys.argv[2]
-master, slave = pty.openpty()
-p = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
-os.close(slave)
-out = b""
-answered = False
-deadline = time.time() + 20
-timeout = False
-while True:
-    if time.time() > deadline:
-        p.kill(); timeout = True; break
-    r, _, _ = select.select([master], [], [], 0.05)
-    if r:
-        try:
-            data = os.read(master, 4096)
-        except OSError:
-            data = b""
-        if data:
-            out += data
-            if not answered and b"[y/N]" in out and answer != "NONE":
-                os.write(master, answer.encode()); answered = True
-            continue
-    if p.poll() is not None:
-        try:
-            while True:
-                r, _, _ = select.select([master], [], [], 0.05)
-                if not r: break
-                data = os.read(master, 4096)
-                if not data: break
-                out += data
-        except OSError:
-            pass
-        break
-code = p.wait()
-print(json.dumps({"code": None if timeout else code, "out": out.decode("utf-8", "replace"), "prompted": b"[y/N]" in out}))
-"#;
-
-struct PtyRun {
-    code: Option<i32>,
-    out: String,
-    prompted: bool,
-}
-
-/// Run `dirust args…` in a pseudo-terminal; answer `answer` at the first
-/// `[y/N]` (`NONE`: never answer). `None` when python3/pty is unavailable.
-fn pty_run(env: &Env, args: &[&str], answer: &str) -> Option<PtyRun> {
-    let mut argv = vec![BIN.to_owned()];
-    argv.extend(args.iter().map(|s| (*s).to_owned()));
-    let out = StdCommand::new("python3")
-        .args([
-            "-I",
-            "-c",
-            PTY_DRIVER,
-            &serde_json::to_string(&argv).unwrap(),
-            answer,
-        ])
-        .env("DIRUST_DATA_DIR", env.data_dir())
-        .env("DIRUST_CONFIG_DIR", env.config_dir())
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        eprintln!(
-            "PTY driver failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        return None;
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some(PtyRun {
-        code: v["code"].as_i64().map(|c| i32::try_from(c).unwrap()),
-        out: v["out"].as_str().unwrap_or_default().to_owned(),
-        prompted: v["prompted"].as_bool().unwrap_or(false),
-    })
-}
-
-macro_rules! pty_or_skip {
-    ($e:expr) => {
-        match $e {
-            Some(r) => r,
-            None => {
-                eprintln!("no PTY tool (python3 pty) available: interactive test skipped");
-                return;
-            }
-        }
-    };
-}
 
 #[test]
 fn pty_auto_approve_applies_without_a_prompt() {

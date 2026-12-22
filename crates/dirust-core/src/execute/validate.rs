@@ -464,12 +464,35 @@ fn validate_organize(plan: &Plan, v: &mut Validator<'_>) -> Result<(), Validatio
                     });
                 }
             }
+            Action::Pin { path, .. } => {
+                let p = v.entry(seq, path)?;
+                if !p.within(&root) {
+                    return Err(ValidationError::OutsideRoot {
+                        seq: Some(seq),
+                        path: path.clone(),
+                    });
+                }
+                if !p.within(&dest) {
+                    return Err(ValidationError::OutsideDest {
+                        seq: Some(seq),
+                        path: path.clone(),
+                    });
+                }
+                if !sources.insert(dup_key(&p.real)) {
+                    return Err(ValidationError::DuplicateSource {
+                        seq,
+                        path: path.clone(),
+                    });
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// Inverse of a journaled `done` action (moves use the after-stamp).
+/// Inverse of a journaled `done` action (moves use the after-stamp). Undo
+/// never pins: a `Pin` has no inverse (undo deletes the operation's pins)
+/// and reversed moves are not pinned.
 fn inverse(action: &Action, after: Option<crate::plan::FileStamp>) -> Option<Action> {
     match action {
         Action::CreateDir { path } => Some(Action::RemoveEmptyDir { path: path.clone() }),
@@ -478,7 +501,9 @@ fn inverse(action: &Action, after: Option<crate::plan::FileStamp>) -> Option<Act
             from: to.clone(),
             to: from.clone(),
             stamp,
+            pinned: false,
         }),
+        Action::Pin { .. } => None,
     }
 }
 
@@ -501,6 +526,19 @@ pub(crate) fn expected_undo_actions(
         .collect())
 }
 
+/// Whether undoing `target`, not yet marked undone, still has something to
+/// do when no action needs reversing: it placed files by hand, and marking
+/// it undone forgets that (spec §9.1).
+pub(crate) fn has_pins_to_release(
+    journal: &Journal,
+    target: OperationId,
+) -> Result<bool, JournalError> {
+    Ok(journal
+        .actions(target)?
+        .iter()
+        .any(|r| r.status == ActionStatus::Done && matches!(r.action, Action::Pin { .. })))
+}
+
 fn validate_undo(
     plan: &Plan,
     journal: &Journal,
@@ -517,7 +555,7 @@ fn validate_undo(
         return Err(ValidationError::AlreadyUndone);
     }
     let expected = expected_undo_actions(journal, target)?;
-    if expected.is_empty() {
+    if expected.is_empty() && !has_pins_to_release(journal, target)? {
         return Err(ValidationError::AlreadyUndone);
     }
 
@@ -549,6 +587,7 @@ fn validate_undo(
                 v.entry(seq, from)?;
                 v.entry(seq, to)?;
             }
+            Action::Pin { .. } => return Err(ValidationError::NotAnInverse { seq }),
         }
     }
     Ok(())

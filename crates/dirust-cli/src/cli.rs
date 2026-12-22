@@ -40,7 +40,23 @@ even when a terminal is attached):
       exit 3 with a compact summary and error.details.plan_file
   dirust apply PLAN_FILE --yes --json
       applies exactly the reviewed plan (re-validated first)
-  --detail adds the full action list to the JSON.";
+  --detail adds the full action list to the JSON.
+
+Leftovers and hand placement:
+  dirust organize DIR -t NAME --leftovers --dry-run --json --no-input
+      lists the files no rule places, as relative paths
+  dirust organize DIR -t NAME --assign assign.json --json --no-input
+      assign.json: {\"version\": 1, \"assign\": {\"IMG_2041.jpg\": \"Memories/Ana\"}}
+      hand-placed files stay put on later runs (--include-hand-placed moves them)";
+
+const SCAN_HELP: &str = "\
+Examples:
+  dirust scan ~/Photos                 what is in the folder, for people
+  dirust scan ~/Photos -R --json       a compact profile (at most 16 KiB) for AI agents
+  dirust scan ~/Photos --no-examples   without any file name or word from one
+
+Each name shape comes with a pattern to use as match.name in a template; rename
+its captures first ({w0:a} -> {event:a}).";
 
 const TEMPLATE_HELP: &str = "\
 Examples:
@@ -124,6 +140,21 @@ pub enum Command {
         #[command(subcommand)]
         action: ConfigCmd,
     },
+    /// Show what is in a folder: types, dates and name shapes (read-only).
+    #[command(after_help = SCAN_HELP)]
+    Scan {
+        /// Folder to look at.
+        dir: PathBuf,
+        /// Also look into subfolders.
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Skip entries whose name matches GLOB (repeatable; adds to config `exclude`).
+        #[arg(long, value_name = "GLOB")]
+        exclude: Vec<String>,
+        /// Leave out file names and the words in them.
+        #[arg(long)]
+        no_examples: bool,
+    },
     /// Sort a folder's files into subfolders using a template.
     #[command(after_help = ORGANIZE_HELP)]
     Organize {
@@ -156,6 +187,15 @@ pub enum Command {
         /// Include every action in the JSON output.
         #[arg(long)]
         detail: bool,
+        /// List the files no rule places (relative paths, for --assign).
+        #[arg(long)]
+        leftovers: bool,
+        /// Place files by hand: a JSON assignment file (`-` reads stdin).
+        #[arg(long, value_name = "FILE")]
+        assign: Option<PathBuf>,
+        /// Also move files placed by hand earlier.
+        #[arg(long)]
+        include_hand_placed: bool,
         /// Approve without asking.
         #[arg(long)]
         yes: bool,
@@ -194,6 +234,7 @@ impl Command {
     /// Name used in the JSON envelope.
     pub fn name(&self) -> &'static str {
         match self {
+            Command::Scan { .. } => "scan",
             Command::Organize { .. } => "organize",
             Command::Apply { .. } => "apply",
             Command::History { .. } => "history",
@@ -215,4 +256,6 @@ impl Command {
 }
 
 /// Subcommand names, to label usage errors.
-pub const COMMAND_NAMES: &[&str] = &["organize", "apply", "history", "undo", "template", "config"];
+pub const COMMAND_NAMES: &[&str] = &[
+    "scan", "organize", "apply", "history", "undo", "template", "config",
+];

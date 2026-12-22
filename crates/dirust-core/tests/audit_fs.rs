@@ -37,6 +37,7 @@ fn mv(from: &Path, to: &Path) -> Action {
         from: from.to_path_buf(),
         to: to.to_path_buf(),
         stamp,
+        pinned: false,
     }
 }
 
@@ -242,6 +243,7 @@ fn trailing_separators_never_cause_loss_or_duplicates_in_the_journal() {
                 from: with_sep(&w.root.join("a.txt")),
                 to: w.sorted.join("a.txt"),
                 stamp: RealFs.entry(&w.root.join("a.txt")).unwrap().1,
+                pinned: false,
             }],
         );
         assert!(run(&w, &mut s, &plan).is_err());
@@ -478,6 +480,7 @@ fn symlink_loops_inside_a_plan_are_harmless() {
             from: rloop.clone(),
             to: w.sorted.join("rloop"),
             stamp: RealFs.entry(&rloop).unwrap().1,
+            pinned: false,
         }],
     );
     assert!(matches!(
@@ -529,6 +532,7 @@ fn symlinks_pointing_outside_the_root_are_never_followed() {
             from: w.root.join("lnfile"),
             to: w.sorted.join("lnfile"),
             stamp: RealFs.entry(&outside.join("secret.txt")).unwrap().1,
+            pinned: false,
         }],
     );
     assert!(matches!(

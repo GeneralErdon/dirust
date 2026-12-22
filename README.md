@@ -4,7 +4,7 @@ Organize and clean directories (Downloads, Documents, Photos…) safely, from th
 command line. Every change is planned first, approved, journaled to SQLite and
 can be undone.
 
-> **Status:** early development (milestone 2: organize). Try it with `--dry-run` first.
+> **Status:** early development (milestone 2b: AI-designed structures). Try it with `--dry-run` first.
 
 - Human-friendly and agent-friendly: `--json` gives exactly one JSON document on
   stdout for every outcome; commands never block without a terminal.
@@ -64,7 +64,8 @@ action = "skip"            # or: path = "Other"
 
 - Match conditions (all optional, combined with AND; the first matching rule
   wins): `category`, `extensions`, `glob` (file name, case-insensitive),
-  `min_size`, `max_size` (`"10MB"`, `"1.5GiB"` or bytes).
+  `min_size`, `max_size` (`"10MB"`, `"1.5GiB"` or bytes), and `name`, which
+  can also [capture parts of the file name](#name-captures-matchname).
 - Placeholders: `{year}` `{month}` `{day}` `{month_name}` `{category}`
   `{category.KEY}` `{ext}` `{stem}` and your `[vars]`. Zero-padding:
   `{month:02}`. Literal braces: `{{` `}}`. Paths use `/` only.
@@ -76,7 +77,49 @@ action = "skip"            # or: path = "Other"
   `syntax`, `unknown_key`, `unknown_placeholder`, `unknown_category`,
   `undeclared_variable`, `unused_variable` (warning), `bad_format_spec`,
   `invalid_glob`, `invalid_size`, `backslash_in_path`, `path_escapes_dest`,
-  `empty_path`, `unreachable_rule` (warning), `unsupported_in_this_version`.
+  `empty_path`, `unreachable_rule` (warning), `unsupported_in_this_version`,
+  plus the [name capture codes](#name-captures-matchname).
+
+### Name captures: `match.name`
+
+```toml
+[[rules]]
+match = { name = "Invoice_{supplier}_{year:d4}-{month:d2}", extensions = ["pdf"] }
+path  = "Invoices/{supplier}/{year}"
+```
+
+The pattern must cover the whole file name **without its extension**, ignoring
+case. A capture can be used in the `path` of the same rule.
+
+| Token | Matches |
+|---|---|
+| text | itself |
+| `*` | any run of characters, possibly empty |
+| `?` | exactly one character |
+| `{name}` | captures one or more characters |
+| `{name:d}` | captures one or more digits |
+| `{name:d4}` | captures exactly 4 digits (`d1` to `d9`) |
+| `{name:a}` | captures one or more letters |
+| `{{` `}}` | a literal brace |
+
+- **Which text a capture takes:** from left to right, each capture and each `*`
+  takes the shortest text that still lets the rest match. With
+  `{supplier}_{year:d4}*`, `Acme_Corp_2024_03` gives `supplier = Acme_Corp` and
+  `year = 2024`: `Acme` alone fails, because `Corp` is not 4 digits.
+- **Dates from the name:** `{year:d4}`, `{month:d2}` and `{day:d2}` (or `d1`)
+  set the file's date for that rule. Values out of range (year 1900 to next
+  year, month 1–12, day 1–31) are not matched, and a day that does not exist
+  (Feb 30) makes the rule not match.
+- Folder names that come from a file name are never hidden, a project marker
+  or an app bundle (`.git`, `package.json`, `X.app`…), and nothing is moved
+  into an existing project: those files stay, as `unsafe_target`.
+- A file that got a ` (1)` because of a name clash stays in its folder on later
+  runs; the suffix does not become part of the captured text there.
+- Limits: 256 characters and 16 captures per pattern.
+- `template validate` codes: `invalid_name_pattern`, `ambiguous_split` (such as
+  `{a}{b}` or `{a}*`), `duplicate_capture`, `capture_shadows_placeholder`,
+  `capture_shadows_variable`, `year_not_4_digits`, `date_capture_not_digits`,
+  `date_capture_incomplete`.
 
 ## Config
 
@@ -118,6 +161,60 @@ dirust undo --yes --json   # if the user changes their mind
 - Saved plans live in the data folder and are deleted after 7 days.
 - `--dry-run --json` previews without saving anything; `--plan-out FILE`
   writes the full plan for review.
+
+## Letting an AI design a structure
+
+dirust gives an agent a compact profile of a folder instead of a full listing.
+The agent writes rules for the bulk and places only the odd files one by one:
+
+```sh
+dirust scan ~/Photos --json                  # 1. what is there (at most 16 KiB)
+dirust template new photos-me                # 2. prints a path; the agent edits it
+dirust template validate photos-me --json
+dirust organize ~/Photos -t photos-me --leftovers --dry-run --json --no-input
+                                             # 3. files per rule, and what no rule places
+dirust organize ~/Photos -t photos-me --assign /tmp/assign.json --json --no-input
+                                             # 4. exit 3 with a plan_file to review
+dirust apply <plan_file> --yes --json        # 5. applies exactly that plan
+```
+
+Every step also works by hand, without `--json` and without any AI.
+
+- **`scan`** is read-only. It reports categories, extensions, years, subfolders
+  and **name shapes** (`IMG_####`), each with a `pattern` ready for
+  `match.name`. Rename its captures before using it: `{w0:a}` → `{event:a}`.
+- **Privacy:** `scan` output contains some file names. `--no-examples` leaves
+  out file names and the words in them, and counts unusual extensions together
+  as `*`; subfolder names and the folder's own path stay.
+- **`rules`** in the summary counts the files each rule took (rules are
+  numbered from 0). A rule with 0 files usually means a wrong pattern.
+- **`--leftovers`** lists files skipped as `no_rule` or `no_date`, at most 500.
+  If `truncated` is not 0, add rules first. A template whose `[fallback]` has a
+  `path` places everything, so it has no `no_rule` leftovers.
+
+### Assignment files
+
+```json
+{"version": 1, "assign": {"IMG_2041.jpg": "Memories/Ana", "old/scan 3.pdf": "Work/Contracts"}}
+```
+
+- Keys are paths as `--leftovers` prints them; values are folders under the
+  destination, taken literally (`""` is the destination itself).
+- An assignment wins over any rule. Paths in subfolders need `-R`.
+- Write the file **outside the folder being organized**, or pass it on stdin
+  with `--assign -`. At most 1 MiB of UTF-8 JSON.
+- Any mistake is `invalid_assignments` (exit 2) and nothing is planned.
+  `error.details.issues` lists all of them: `syntax`, `duplicate_key`,
+  `ambiguous_key`, `not_found`, `not_a_file`, `invalid_target`.
+- `auto_approve` never approves a plan with assignments.
+
+### Hand-placed files stay put
+
+dirust remembers the files an assignment placed. Later runs leave them alone
+(`hand_placed`) while their path, size and modification time are the same;
+`--include-hand-placed` organizes them again, and `undo` forgets them. If the
+memory is lost (the file was edited, a folder was renamed, or a disk formatted
+as HFS+ rewrote an accented name), the file is simply organized by the rules.
 
 ## Output contract (`--json`)
 
