@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::plan::FileStamp;
 
+pub(crate) mod disk;
 pub mod mover;
 mod noreplace;
 mod real;

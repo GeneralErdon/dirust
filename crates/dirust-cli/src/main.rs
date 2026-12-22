@@ -7,6 +7,7 @@ mod exit;
 mod output;
 mod profile_json;
 mod summary;
+mod usage_view;
 
 use std::ffi::OsString;
 use std::process::ExitCode;

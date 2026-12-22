@@ -4,7 +4,7 @@ Organize and clean directories (Downloads, Documents, Photos…) safely, from th
 command line. Every change is planned first, approved, journaled to SQLite and
 can be undone.
 
-> **Status:** early development (milestone 2b: AI-designed structures). Try it with `--dry-run` first.
+> **Status:** early development (milestone 3: disk usage). Try it with `--dry-run` first.
 
 - Human-friendly and agent-friendly: `--json` gives exactly one JSON document on
   stdout for every outcome; commands never block without a terminal.
@@ -35,6 +35,41 @@ dirust undo                                  # put everything back
   then modification time.
 - With `-R`, folders emptied by the move are removed (only if empty) and come
   back with `undo`.
+
+## Disk usage
+
+```sh
+dirust usage ~/Projects                      # what takes space
+dirust usage ~/Projects --depth 4 --top 20   # deeper tree, longer lists
+dirust usage ~/Projects --json               # the same for scripts and agents
+```
+
+```
+/home/ana/Projects: 48.2 GiB on disk, 312405 file(s), 41210 folder(s)
+
+  21.0 GiB   44%  █████████░░░░░░░░░░░  shop/
+   9.8 GiB   20%  ████░░░░░░░░░░░░░░░░    node_modules/
+   1.1 GiB    2%  ░░░░░░░░░░░░░░░░░░░░    (14 smaller folder(s))
+```
+
+Then come categories, the largest folders and the largest files.
+
+- Read-only, and everything counts: hidden files, projects, and folders that
+  `exclude` hides from the other commands.
+- The output stays short however many files there are: `--top` (default 10)
+  limits each list and `--depth` (default 2) the tree. Below the
+  first level, folders under 1% are summed as "smaller".
+- A folder with 90% or more of its size in one subfolder is left out of the
+  largest folders; the subfolder is listed instead. Listed folders can be
+  inside one another, so do not add them up.
+- Sizes are space on disk (`disk_bytes`); file lengths are `apparent_bytes`. A
+  file with several hard links counts once, in the first folder found, so other
+  folders holding it show less (on Windows it counts once per name). Space
+  shared by copies (btrfs reflinks, APFS clones) and btrfs compression are not
+  deducted, so deleting may free less than shown.
+- Symlinks are not followed. Unreadable folders, other filesystems and btrfs
+  subvolumes are not counted: `not_counted` has how
+  many and the first 10 of each, and the exit code stays 0.
 
 ## Templates
 

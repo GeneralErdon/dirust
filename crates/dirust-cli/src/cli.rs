@@ -58,6 +58,18 @@ Examples:
 Each name shape comes with a pattern to use as match.name in a template; rename
 its captures first ({w0:a} -> {event:a}).";
 
+const USAGE_HELP: &str = "\
+Examples:
+  dirust usage ~/Projects                    what takes space, for people
+  dirust usage ~/Projects --depth 4 --top 20
+  dirust usage ~/Projects --json             the same for scripts and AI agents
+
+Everything counts: hidden files, projects and folders excluded in the config.
+Sizes are what files take on disk. Copies that share their data (btrfs or APFS
+clones) and btrfs compression are not deducted, so deleting may free less.
+Symlinks are not followed; other filesystems and btrfs subvolumes inside are
+listed, not entered.";
+
 const TEMPLATE_HELP: &str = "\
 Examples:
   dirust template list
@@ -78,6 +90,14 @@ Examples:
 
 auto_approve applies only when a person runs dirust in a terminal; it can be
 enabled only from a terminal, never under --json or --no-input.";
+
+/// A number between `MIN` and `MAX`.
+fn in_range<const MIN: usize, const MAX: usize>(text: &str) -> Result<usize, String> {
+    text.parse()
+        .ok()
+        .filter(|n| (MIN..=MAX).contains(n))
+        .ok_or_else(|| format!("must be a number from {MIN} to {MAX}"))
+}
 
 /// `dirust template …`.
 #[derive(Subcommand, Debug)]
@@ -154,6 +174,18 @@ pub enum Command {
         /// Leave out file names and the words in them.
         #[arg(long)]
         no_examples: bool,
+    },
+    /// Show what takes space in a folder (read-only).
+    #[command(after_help = USAGE_HELP)]
+    Usage {
+        /// Folder to measure.
+        dir: PathBuf,
+        /// Levels of subfolders in the tree, 0 to 100 (0: no tree).
+        #[arg(long, value_name = "N", default_value_t = 2, value_parser = in_range::<0, 100>)]
+        depth: usize,
+        /// Most entries per list and per folder of the tree, 1 to 1000.
+        #[arg(long, value_name = "N", default_value_t = 10, value_parser = in_range::<1, 1000>)]
+        top: usize,
     },
     /// Sort a folder's files into subfolders using a template.
     #[command(after_help = ORGANIZE_HELP)]
@@ -235,6 +267,7 @@ impl Command {
     pub fn name(&self) -> &'static str {
         match self {
             Command::Scan { .. } => "scan",
+            Command::Usage { .. } => "usage",
             Command::Organize { .. } => "organize",
             Command::Apply { .. } => "apply",
             Command::History { .. } => "history",
@@ -257,5 +290,5 @@ impl Command {
 
 /// Subcommand names, to label usage errors.
 pub const COMMAND_NAMES: &[&str] = &[
-    "scan", "organize", "apply", "history", "undo", "template", "config",
+    "scan", "usage", "organize", "apply", "history", "undo", "template", "config",
 ];

@@ -27,6 +27,7 @@ pub mod organize;
 pub mod scan;
 pub mod template;
 pub mod undo;
+pub mod usage;
 
 /// Global options every command sees.
 pub struct Ctx {
@@ -44,6 +45,7 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
             exclude,
             no_examples,
         } => scan::run(dir, *recursive, exclude, *no_examples),
+        Command::Usage { dir, depth, top } => usage::run(dir, *depth, *top),
         Command::Organize {
             dir,
             template,

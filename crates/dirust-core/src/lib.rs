@@ -22,3 +22,4 @@ pub mod progress;
 pub mod session;
 pub mod template;
 pub mod undo;
+pub mod usage;
