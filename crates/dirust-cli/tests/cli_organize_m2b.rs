@@ -377,8 +377,10 @@ fn dry_run_works_on_v1_journal() {
     let journal = env.data_dir().join("journal.db");
     {
         let conn = rusqlite::Connection::open(&journal).unwrap();
-        conn.execute_batch("DROP TABLE pins; PRAGMA user_version = 1;")
-            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE pins; ALTER TABLE actions DROP COLUMN dir_mode; PRAGMA user_version = 1;",
+        )
+        .unwrap();
     }
     env.file("b.jpg", b"jpeg");
     let (code, v) = json(

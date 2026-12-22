@@ -69,7 +69,7 @@ fn cross_device_move_copies_verifies_and_preserves_mtime() {
         from: t.from.clone(),
     });
     let out = move_file(&fs_, &t.from, &t.to, &tmp_name()).unwrap();
-    assert!(matches!(out, MoveOutcome::CopiedAcrossDevices));
+    assert!(matches!(out, MoveOutcome::CopiedAcrossDevices(_)));
     assert_eq!(fs::read(&t.to).unwrap(), b"original bytes");
     assert_eq!(RealFs.entry(&t.to).unwrap().1, before);
     assert!(!t.from.exists());

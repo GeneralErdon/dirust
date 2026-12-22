@@ -26,7 +26,7 @@ nom-exif.workspace = true
 unicode-normalization.workspace = true
 rayon.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -41,6 +41,9 @@ blake3.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 jiff.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+rustix.workspace = true
 
 [[test]]
 name = "fs_mover"

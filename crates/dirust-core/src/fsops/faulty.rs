@@ -4,15 +4,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::{EntryKind, FileSystem};
+use super::{Copied, EntryKind, FileIdentity, FileSystem};
 use crate::plan::FileStamp;
 
 /// Which trait method a fault or a recorded call refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsOp {
-    /// `entry` and `exists_no_follow`.
+    /// `entry`, `identity`, `dir_mode` and `exists_no_follow`.
     Entry,
-    /// `create_dir`.
+    /// `create_dir` and `create_dir_with_mode`.
     CreateDir,
     /// `rename_noreplace`.
     Rename,
@@ -143,6 +143,21 @@ impl<F: FileSystem> FileSystem for FaultyFs<F> {
         self.inner.entry(path)
     }
 
+    fn identity(&self, path: &Path) -> io::Result<FileIdentity> {
+        self.check(FsOp::Entry, &[path])?;
+        self.inner.identity(path)
+    }
+
+    fn dir_mode(&self, path: &Path) -> io::Result<Option<u32>> {
+        self.check(FsOp::Entry, &[path])?;
+        self.inner.dir_mode(path)
+    }
+
+    fn create_dir_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.check(FsOp::CreateDir, &[path])?;
+        self.inner.create_dir_with_mode(path, mode)
+    }
+
     fn exists_no_follow(&self, path: &Path) -> io::Result<bool> {
         self.check(FsOp::Entry, &[path])?;
         self.inner.exists_no_follow(path)
@@ -158,9 +173,9 @@ impl<F: FileSystem> FileSystem for FaultyFs<F> {
         self.inner.rename_noreplace(from, to)
     }
 
-    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<Copied> {
         self.check(FsOp::Copy, &[from, to])?;
-        self.inner.copy_preserving(from, to)?;
+        let copied = self.inner.copy_preserving(from, to)?;
         if self.corrupt_copies() {
             let mut bytes = std::fs::read(to)?;
             match bytes.first_mut() {
@@ -169,7 +184,7 @@ impl<F: FileSystem> FileSystem for FaultyFs<F> {
             }
             std::fs::write(to, bytes)?;
         }
-        Ok(())
+        Ok(copied)
     }
 
     fn hash_file(&self, path: &Path) -> io::Result<blake3::Hash> {

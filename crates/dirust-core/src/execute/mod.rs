@@ -1,11 +1,12 @@
 //! Applying plans: validate, check freshness, journal each action, apply.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::fsops::mover::{MoveError, move_file};
+use crate::fsops::mover::{MoveError, MoveOutcome, move_file};
 use crate::fsops::{EntryKind, FileSystem};
 use crate::journal::{ActionId, Journal, JournalError, OperationId, OperationStatus};
 use crate::paths::ProtectedPaths;
@@ -40,6 +41,9 @@ pub struct ApplyReport {
     pub status: OperationStatus,
     /// One outcome per attempted action, in order.
     pub outcomes: Vec<ActionOutcome>,
+    /// Moves (`seq`) whose file lost extended attributes such as tags,
+    /// because the destination's filesystem does not keep them.
+    pub attributes_lost: Vec<u32>,
 }
 
 /// What happened to one action.
@@ -171,6 +175,10 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
     }
 
     let journal = session.journal_mut();
+    let dir_modes = match plan.undo_of {
+        Some(target) => journal.removed_dir_modes(OperationId(target))?,
+        None => HashMap::new(),
+    };
     let op = journal.begin_operation(plan)?;
     progress.on_event(Event::Started {
         total: plan.actions.len(),
@@ -180,6 +188,8 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
         fs,
         journal,
         op,
+        dir_modes,
+        attributes_lost: Vec::new(),
         kind: plan.kind,
         outcomes: Vec::with_capacity(plan.actions.len()),
     };
@@ -219,7 +229,7 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
     } else {
         OperationStatus::Completed
     };
-    let outcomes = runner.outcomes;
+    let (outcomes, attributes_lost) = (runner.outcomes, runner.attributes_lost);
     let journal = session.journal_mut();
     journal.finish_operation(op, status)?;
 
@@ -235,6 +245,7 @@ pub fn apply(plan: &Plan, ctx: ApplyContext<'_>) -> Result<ApplyReport, ApplyErr
         operation: op,
         status,
         outcomes,
+        attributes_lost,
     })
 }
 
@@ -261,7 +272,10 @@ struct Runner<'a> {
     journal: &'a mut Journal,
     op: OperationId,
     kind: OperationKind,
+    /// Permission bits of the folders an undo brings back.
+    dir_modes: HashMap<PathBuf, u32>,
     outcomes: Vec<ActionOutcome>,
+    attributes_lost: Vec<u32>,
 }
 
 impl Runner<'_> {
@@ -359,7 +373,11 @@ impl Runner<'_> {
             }
             Ok(None) => {
                 let id = self.journal.record_pending(self.op, seq, action)?;
-                if let Err(e) = self.fs.create_dir(path) {
+                let created = match self.dir_modes.get(path) {
+                    Some(&mode) => self.fs.create_dir_with_mode(path, mode),
+                    None => self.fs.create_dir(path),
+                };
+                if let Err(e) = created {
                     return self.failed(id, seq, &e, Step::Stop);
                 }
                 // Make the new entry durable in its parent before anything is
@@ -389,11 +407,15 @@ impl Runner<'_> {
             return self.skipped(id, seq, reason);
         }
         match move_file(self.fs, from, to, &temp_name_for(self.op.0, seq)) {
-            Ok(_) => {
+            Ok(outcome) => {
+                if matches!(outcome, MoveOutcome::CopiedAcrossDevices(c) if c.attributes_lost) {
+                    self.attributes_lost.push(seq);
+                }
                 let after = self.fs.entry(to).map(|(_, s)| s).unwrap_or(stamp);
                 self.done(id, seq, Some(after))
             }
             Err(MoveError::AlreadyExists) => self.skipped(id, seq, SkipReason::DestinationExists),
+            Err(MoveError::SourceChanged) => self.skipped(id, seq, SkipReason::SourceChanged),
             Err(MoveError::VerifyFailed) => self.skipped(id, seq, SkipReason::VerifyFailed),
             Err(MoveError::Io(e)) => self.failed(id, seq, &e, Step::Continue),
         }
@@ -408,7 +430,16 @@ impl Runner<'_> {
                 return self.failed(id, seq, &e, Step::Continue);
             }
         }
-        let id = self.journal.record_pending(self.op, seq, action)?;
+        let mode = match self.fs.dir_mode(path) {
+            Ok(mode) => mode,
+            Err(e) => {
+                let id = self.journal.record_pending(self.op, seq, action)?;
+                return self.failed(id, seq, &e, Step::Continue);
+            }
+        };
+        let id = self
+            .journal
+            .record_pending_removal(self.op, seq, action, mode)?;
         match self.fs.remove_empty_dir(path) {
             Ok(()) => self.done(id, seq, None),
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {

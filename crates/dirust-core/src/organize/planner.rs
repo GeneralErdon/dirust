@@ -22,7 +22,7 @@ use super::report::{
 };
 use super::scan::{
     ScanOptions, ScanResult, ScannedDir, ScannedFile, build_exclude, is_bundle, list_names,
-    project_marker, root_project_marker, scan, unsafe_name,
+    project_marker, refuse_project, scan, unsafe_name,
 };
 use super::{DateFn, OrganizeError, OrganizeRequest};
 use crate::classify::{Category, category_of, extension_lower};
@@ -61,9 +61,7 @@ pub(super) fn plan(
         let path = path.to_path_buf();
         move |source| OrganizeError::Io { path, source }
     };
-    if let Some(marker) = root_project_marker(&source).map_err(io_err(&source))? {
-        return Err(OrganizeError::RootIsProject { marker });
-    }
+    refuse_project(&source, &req.protected)?;
     let exclude =
         build_exclude(&req.exclude).map_err(|(glob, e)| OrganizeError::InvalidExclude {
             glob,

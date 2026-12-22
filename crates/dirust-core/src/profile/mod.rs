@@ -19,7 +19,7 @@ use crate::organize::planner::{DirError, resolve_dir};
 use crate::organize::report::SkipReason;
 use crate::organize::scan::{
     ScanOptions, ScanResult, ScannedFile, build_exclude, is_bundle, list_names, project_marker,
-    root_project_marker, scan,
+    refuse_project, scan,
 };
 use crate::organize::{DateFn, OrganizeError};
 use crate::paths::ProtectedPaths;
@@ -158,9 +158,7 @@ pub fn profile_folder_with(
         path: source.clone(),
         source: source_err,
     };
-    if let Some(marker) = root_project_marker(&source).map_err(io_err)? {
-        return Err(OrganizeError::RootIsProject { marker });
-    }
+    refuse_project(&source, &req.protected)?;
     let exclude =
         build_exclude(&req.exclude).map_err(|(glob, e)| OrganizeError::InvalidExclude {
             glob,
