@@ -361,7 +361,7 @@ impl Walk {
             if self.seen.insert(id) {
                 listing.count(&file);
                 if file.disk_bytes > 0 {
-                    self.largest.push((at, file));
+                    listing.largest.push(file);
                 }
             } else {
                 self.totals.hard_links += 1;
@@ -384,6 +384,8 @@ impl Walk {
             .totals
             .apparent_bytes
             .saturating_add(listing.apparent_bytes);
+        // Name order again, so ties do not depend on which files have links.
+        listing.largest.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         self.largest
             .extend(listing.largest.into_iter().map(|file| (at, file)));
         for name in &listing.unreadable {
