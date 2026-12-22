@@ -1,6 +1,7 @@
 //! SQLite write-ahead journal: every action is recorded as `pending` before it
 //! touches disk, then marked `done`, `failed` or `skipped`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -606,6 +607,34 @@ impl Journal {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Files moved away by operations newer than `after` that still stand:
+    /// source path → the newest such operation.
+    fn moved_away(&self, after: Option<i64>) -> Result<HashMap<PathBuf, i64>, JournalError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT a.action_json, o.id FROM operations o JOIN actions a ON a.operation_id = o.id \
+             WHERE o.id > ?1 AND o.undone_by IS NULL AND o.kind != ?2 AND a.status = ?3 \
+             ORDER BY o.id",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                after,
+                OperationKind::Undo.as_str(),
+                ActionStatus::Done.as_str()
+            ],
+            |r| {
+                let text: String = r.get(0)?;
+                Ok((from_json_col::<Action>(0, &text)?, r.get(1)?))
+            },
+        )?;
+        let mut moved = HashMap::new();
+        for row in rows {
+            if let (Action::Move { from, .. }, op) = row? {
+                moved.insert(from, op);
+            }
+        }
+        Ok(moved)
+    }
+
     /// Delete pins under `under` whose file definitely changed: a regular
     /// file with another stamp, or a missing file whose folder still exists.
     /// Kept: pins in a missing folder (an unmounted drive), on an error, and
@@ -635,28 +664,25 @@ impl Journal {
         if stale.is_empty() {
             return Ok(0);
         }
+        let moved_away = self.moved_away(stale.iter().map(|pin| pin.operation).min())?;
+        stale.retain(|pin| {
+            moved_away
+                .get(&pin.path)
+                .is_none_or(|op| *op <= pin.operation)
+        });
+        if stale.is_empty() {
+            return Ok(0);
+        }
         self.before_write()?;
         let tx = self.conn.transaction()?;
-        let mut deleted = 0;
         for pin in &stale {
-            // `from` as `Action::Move` serializes it.
-            let moved_from = format!("\"from\":{}", pin.key);
-            deleted += tx.execute(
-                "DELETE FROM pins WHERE path = ?1 AND operation_id = ?2 AND NOT EXISTS \
-                 (SELECT 1 FROM actions a JOIN operations o ON o.id = a.operation_id \
-                  WHERE o.id > ?2 AND o.undone_by IS NULL AND o.kind != ?3 AND a.status = ?4 \
-                  AND instr(a.action_json, ?5) > 0)",
-                params![
-                    pin.key,
-                    pin.operation,
-                    OperationKind::Undo.as_str(),
-                    ActionStatus::Done.as_str(),
-                    moved_from
-                ],
+            tx.execute(
+                "DELETE FROM pins WHERE path = ?1 AND operation_id = ?2",
+                params![pin.key, pin.operation],
             )?;
         }
         tx.commit()?;
-        Ok(deleted)
+        Ok(stale.len())
     }
 
     fn set_action_status(

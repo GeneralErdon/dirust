@@ -299,3 +299,46 @@ fn pending_pinned_action_counts_as_a_pin() {
     j.record_pending(op, 0, &action).unwrap();
     assert!(j.pins().unwrap().is_hand_placed(&to, stamp));
 }
+
+/// The cost is stale pins + later actions, not their product: the product
+/// here (2 000 × 20 000) takes far longer than the bound.
+#[test]
+fn prune_does_not_multiply_pins_by_actions() {
+    let w = World::new();
+    let mut j = Journal::open(&w.journal_path()).unwrap();
+    let op = j.begin_operation(&plan(&w, vec![])).unwrap();
+    let later = j.begin_operation(&plan(&w, vec![])).unwrap();
+    let path = |n: usize| {
+        serde_json::to_string(&w.root.join(format!("gone{n}.txt")).to_string_lossy()).unwrap()
+    };
+    let conn = rusqlite::Connection::open(w.journal_path()).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    for n in 0..2_000 {
+        conn.execute(
+            "INSERT INTO pins VALUES (?1, 1, 1, ?2)",
+            rusqlite::params![path(n), op.0],
+        )
+        .unwrap();
+    }
+    for n in 0..20_000usize {
+        // The first 10 pinned files were moved away later: kept.
+        let from = path(if n < 10 { n } else { n + 10_000 });
+        let json = format!(
+            "{{\"op\":\"move\",\"from\":{from},\"to\":{},\"stamp\":{{\"size\":1,\"mtime_ns\":1}}}}",
+            path(n + 100_000)
+        );
+        conn.execute(
+            "INSERT INTO actions (operation_id, seq, action_json, status) VALUES (?1, ?2, ?3, 'done')",
+            rusqlite::params![later.0, i64::try_from(n).unwrap(), json],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    let start = std::time::Instant::now();
+    let removed = j
+        .prune_stale_pins(&RealFs, std::slice::from_ref(&w.root))
+        .unwrap();
+    assert_eq!(removed, 1_990);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+}

@@ -93,8 +93,8 @@ pub fn dispatch(ctx: &Ctx, command: &Command) -> Result<Success, CliError> {
 
 /// Standard dirs, the protected set and the config for this user.
 ///
-/// Only commands that change files (`apply`, `undo`, `organize`) build it:
-/// `history`, `config` and `template` never load the config, so a broken
+/// Commands that read or change folders (`scan`, `organize`, `apply`, `undo`)
+/// build it: `history`, `config` and `template` never load the config, so a broken
 /// config can still be inspected and repaired with dirust.
 pub struct Engine {
     pub dirs: AppDirs,
@@ -185,7 +185,6 @@ pub fn approve_and_apply(
     yes: bool,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
-    prune_pins(session, plan);
     match approve(plan, preview, engine.approval(ctx, yes)) {
         Approval::Approved => {}
         Approval::NeedsConfirmation => {
@@ -197,6 +196,7 @@ pub fn approve_and_apply(
         }
         Approval::Declined => return Err(declined()),
     }
+    prune_pins(session, plan);
     let report = apply_approved(ctx, engine, session, plan)?;
     Ok(render_report(plan, &report, session))
 }

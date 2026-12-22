@@ -9,7 +9,7 @@ use dirust_core::organize::report::{FolderSummary, PlanReport};
 use dirust_core::plan::{Action, Plan};
 use serde_json::{Map, Value, json};
 
-use crate::output::human_bytes;
+use crate::output::{human_bytes, one_line};
 
 /// Most destination folders listed (special folders first).
 pub const MAX_FOLDERS: usize = 50;
@@ -298,16 +298,24 @@ pub fn summary_json(report: &PlanReport, plan: &Plan, opts: &SummaryOpts<'_>) ->
 /// One action with paths relative to the source/destination.
 fn describe_rel(action: &Action, report: &PlanReport) -> String {
     match action {
-        Action::CreateDir { path } => format!("create folder {}/", rel(path, &report.dest)),
+        Action::CreateDir { path } => {
+            format!("create folder {}/", one_line(rel(path, &report.dest)))
+        }
         Action::Move { from, to, .. } => format!(
             "move {} -> {}",
-            rel(from, &report.source),
-            rel(to, &report.dest)
+            one_line(rel(from, &report.source)),
+            one_line(rel(to, &report.dest))
         ),
         Action::RemoveEmptyDir { path } => {
-            format!("remove empty folder {}/", rel(path, &report.source))
+            format!(
+                "remove empty folder {}/",
+                one_line(rel(path, &report.source))
+            )
         }
-        Action::Pin { path, .. } => format!("keep {} (placed by hand)", rel(path, &report.dest)),
+        Action::Pin { path, .. } => format!(
+            "keep {} (placed by hand)",
+            one_line(rel(path, &report.dest))
+        ),
         _ => "unknown action".to_owned(),
     }
 }
@@ -326,8 +334,8 @@ pub fn human_preview(
     let _ = writeln!(
         out,
         "organize {} -> {} (template {}, folders in {})",
-        report.source.display(),
-        report.dest.display(),
+        one_line(report.source.display()),
+        one_line(report.dest.display()),
         report.template,
         report.folder_language.as_str()
     );
@@ -349,7 +357,7 @@ pub fn human_preview(
             let _ = writeln!(
                 out,
                 "  {}/  {} file(s), {}{}",
-                rel(&report.dest.join(&f.path), &report.dest),
+                one_line(rel(&report.dest.join(&f.path), &report.dest)),
                 f.files,
                 human_bytes(f.bytes),
                 if f.new { " (new)" } else { "" }
@@ -382,8 +390,8 @@ pub fn human_preview(
             let _ = writeln!(
                 out,
                 "  {} -> {}",
-                rel(&r.from, &report.source),
-                rel(&r.to, &report.dest)
+                one_line(rel(&r.from, &report.source)),
+                one_line(rel(&r.to, &report.dest))
             );
         }
     }
@@ -410,7 +418,7 @@ pub fn human_preview(
             report.leftovers.len()
         );
         for (path, l) in &list.files {
-            let _ = writeln!(out, "  {path}  ({})", l.reason.as_str());
+            let _ = writeln!(out, "  {}  ({})", one_line(path), l.reason.as_str());
         }
         if list.truncated > 0 {
             let _ = writeln!(

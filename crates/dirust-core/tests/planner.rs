@@ -935,3 +935,48 @@ fn a_year_in_parentheses_is_not_a_clash_suffix() {
     .unwrap();
     assert_eq!(plan.summary().moves, 1, "{plan:?}");
 }
+
+/// A broad rule after the specific one also matches the suffixed name; the
+/// file still stays with its unsuffixed twin.
+#[test]
+fn suffixed_file_in_place_is_not_taken_by_a_later_rule() {
+    let t = world();
+    old_file(&t.src.join("Camera/IMG_0001.jpg"), b"a");
+    old_file(&t.src.join("Camera/IMG_0001 (1).jpg"), b"b");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"c\"\n[[rules]]\nmatch = { name = \"IMG_{n0:d4}\" }\npath = \"Camera\"\n[[rules]]\nmatch = { category = \"image\" }\npath = \"Images\"\n",
+    );
+    r.recursive = true;
+    let (plan, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert!(plan.actions.is_empty(), "{plan:?}");
+    assert_eq!(report.rule_counts, [2, 0]);
+}
+
+#[test]
+fn suffixed_file_in_its_stem_folder_stays() {
+    let t = world();
+    old_file(&t.src.join("X/trip/trip (1).jpg"), b"a");
+    let mut r = req_text(
+        &t,
+        &t.src,
+        "name = \"c\"\n[[rules]]\nmatch = { name = \"{e:a}\" }\npath = \"X/{stem}\"\n",
+    );
+    r.recursive = true;
+    let (_, report) = organize_plan_with(
+        &r,
+        &RealFs,
+        SystemTime::now(),
+        &|_: &ScannedFile, _: Category| None,
+    )
+    .unwrap();
+    assert_eq!(report.already_placed, 1);
+    assert!(report.leftovers.is_empty());
+}

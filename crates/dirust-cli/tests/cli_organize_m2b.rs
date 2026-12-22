@@ -501,3 +501,71 @@ fn file_names_cannot_send_escape_sequences_to_the_terminal() {
     assert!(text.contains("evil\u{fffd}[31m.txt"), "{text}");
     assert!(!text.contains('\u{1b}'));
 }
+
+/// A person without `--json` sees every problem, not only their number.
+#[test]
+fn human_output_lists_assignment_problems() {
+    let env = Env::new();
+    env.file("note.txt", b"n");
+    let a = assign_file(
+        &env,
+        r#"{"version": 1, "assign": {"missing.txt": "A", "note.txt": "../y"}}"#,
+    );
+    let out = env
+        .cmd()
+        .args(["organize", &src(&env), "--assign", &a, "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8(out.stderr).unwrap();
+    for part in ["missing.txt", "not_found", "../y", "invalid_target"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// A name with line breaks must not fake lines of the approval preview, and
+/// errors are as clean as normal output.
+#[cfg(unix)]
+#[test]
+fn file_names_cannot_fake_preview_lines_or_reach_error_output() {
+    let env = Env::new();
+    env.file("a\r\n0 file(s) to move\u{1b}[31m.jpg", b"x");
+    let out = env
+        .cmd()
+        .args(["organize", &src(&env), "--dry-run"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !text.lines().any(|l| l.starts_with("0 file(s) to move")),
+        "{text}"
+    );
+    assert!(!text.contains('\r'));
+    let out = env
+        .cmd()
+        .args(["organize", "/no/such\u{1b}[31m"])
+        .output()
+        .unwrap();
+    assert!(!out.stderr.contains(&0x1b));
+}
+
+/// A run that is not approved leaves the journal's hand placements alone.
+#[test]
+fn unapproved_run_does_not_prune_pins() {
+    let env = Env::new();
+    place_by_hand(&env);
+    fs::write(env.src.join("Memories/X/a.jpg"), b"edited, longer").unwrap();
+    env.file("c.jpg", b"new");
+    let pins = || -> i64 {
+        rusqlite::Connection::open(env.data_dir().join("journal.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM pins", [], |r| r.get(0))
+            .unwrap()
+    };
+    let (code, _) = json(env.cmd().args(["organize", &src(&env), "--json"]));
+    assert_eq!(code, 3);
+    assert_eq!(pins(), 1);
+    let (code, _) = json(env.cmd().args(["organize", &src(&env), "--yes", "--json"]));
+    assert_eq!(code, 0);
+    assert_eq!(pins(), 0);
+}

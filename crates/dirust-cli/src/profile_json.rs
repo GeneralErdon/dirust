@@ -10,7 +10,7 @@ use dirust_core::pathcodec::path_to_json;
 use dirust_core::profile::{ExtCount, FolderProfile, ShapeGroup};
 use serde_json::{Value, json};
 
-use crate::output::human_bytes;
+use crate::output::{human_bytes, one_line};
 
 /// Most extensions listed.
 const MAX_EXTENSIONS: usize = 20;
@@ -216,7 +216,7 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
     let _ = writeln!(
         out,
         "{}: {} file(s) ({}), {} subfolder(s)",
-        p.source.display(),
+        one_line(p.source.display()),
         p.totals.files,
         human_bytes(p.totals.bytes),
         p.totals.subfolders
@@ -239,7 +239,7 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
             .take(HUMAN_ROWS)
             .map(|e| match e.ext.as_str() {
                 "" => format!("(none) {}", e.files),
-                ext => format!("{} {}", cut(ext), e.files),
+                ext => format!("{} {}", one_line(cut(ext)), e.files),
             })
             .collect();
         let _ = writeln!(out, "extensions: {}", parts.join(", "));
@@ -259,13 +259,13 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
     }
     for s in p.shapes.iter().take(HUMAN_ROWS) {
         let (shape, pattern) = shape_texts(s, no_examples);
-        let _ = writeln!(out, "  {:>7}  {}", s.files, cut(shape));
+        let _ = writeln!(out, "  {:>7}  {}", s.files, one_line(cut(shape)));
         if let Some(pattern) = pattern {
             // Not cut: it is meant to be copied into a template.
-            let _ = writeln!(out, "           name = {pattern}");
+            let _ = writeln!(out, "           name = {}", one_line(pattern));
         }
         if !no_examples && let Some(example) = s.examples.first() {
-            let _ = writeln!(out, "           e.g. {}", cut(example));
+            let _ = writeln!(out, "           e.g. {}", one_line(cut(example)));
         }
     }
     if p.shapes.len() > HUMAN_ROWS {
@@ -280,7 +280,7 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
             (Some(n), false) => format!("{n} file(s)"),
             (None, false) => "not readable".to_owned(),
         };
-        let _ = writeln!(out, "  {}/  {count}", cut(&s.path));
+        let _ = writeln!(out, "  {}/  {count}", one_line(cut(&s.path)));
     }
     if p.subfolders.len() > MAX_SUBFOLDERS {
         let _ = writeln!(out, "  … and {} more", p.subfolders.len() - MAX_SUBFOLDERS);
@@ -288,7 +288,7 @@ pub fn human_profile(p: &FolderProfile, no_examples: bool) -> String {
     let _ = writeln!(
         out,
         "Next: write a template (dirust template path) and preview it with dirust organize {} -t <name> --dry-run --leftovers",
-        p.source.display()
+        one_line(p.source.display())
     );
     out
 }

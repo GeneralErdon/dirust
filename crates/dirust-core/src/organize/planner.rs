@@ -646,14 +646,17 @@ impl<'a> Planner<'a> {
         };
         let found = find_rule(stem.as_deref());
         // The ` (n)` dirust adds on a name clash is not part of the name: a
-        // file already where its name without it belongs stays there.
+        // file already where its name without it belongs stays there, unless
+        // an earlier rule wants the full name.
         if let Some(base) = stem.as_deref().and_then(without_suffix)
             && let Some((i, rule, caps)) = find_rule(Some(base))
-            && found.as_ref().is_none_or(|(j, _, _)| *j == i)
+            && found.as_ref().is_none_or(|(j, _, _)| *j >= i)
             && rule.matcher.uses_name()
         {
             let date = caps.date.filter(|_| rule.captures_date());
-            if self.in_place(file, category, &rule.path, &caps.values, date) {
+            // Bytes, not NFC characters: ` (n)` is ASCII, `{stem}` is raw.
+            let raw = stem_of(file).and_then(|s| s.rfind(" (").map(|at| &s[..at]));
+            if self.in_place(file, raw, category, &rule.path, &caps.values, date) {
                 self.rule_counts[i] += 1;
                 self.already_placed += 1;
                 return None;
@@ -683,7 +686,7 @@ impl<'a> Planner<'a> {
             self.skip(&file.path, SkipReason::InvalidName);
             return None;
         }
-        if self.in_place(file, category, pattern, &captures, name_date) {
+        if self.in_place(file, stem_of(file), category, pattern, &captures, name_date) {
             self.already_placed += 1;
             return None;
         }
@@ -698,10 +701,12 @@ impl<'a> Planner<'a> {
         })
     }
 
-    /// Whether the file already sits in a folder `pattern` would pick.
+    /// Whether the file already sits in a folder `pattern` would pick for
+    /// `stem`.
     fn in_place(
         &self,
         file: &ScannedFile,
+        stem: Option<&str>,
         category: Category,
         pattern: &PathPattern,
         captures: &[(&str, String)],
@@ -715,6 +720,7 @@ impl<'a> Planner<'a> {
         }
         let ext = extension_lower(name);
         let mut ctx = self.ctx(file, category, ext.as_deref());
+        ctx.stem = stem;
         ctx.captures = captures;
         ctx.date = name_date;
         pattern.matches_shape(&relative_segments(parent, self.dest), &ctx)

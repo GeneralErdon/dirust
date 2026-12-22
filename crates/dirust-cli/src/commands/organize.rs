@@ -106,9 +106,14 @@ pub fn run(ctx: &Ctx, args: &Args<'_>) -> Result<Success, CliError> {
             exit: ExitStatus::Success,
         });
     }
-    let Some(mut session) = session.filter(|_| !plan.actions.is_empty()) else {
+    let Some(mut session) = session.take_if(|_| !plan.actions.is_empty()) else {
+        let mut data = summary(None, false);
+        // Set when recovering from a crash left nothing else to do.
+        if let Some(opened) = session.filter(|s| !s.reconciled().is_empty()) {
+            data["reconciled"] = json!(opened.reconciled());
+        }
         return Ok(Success {
-            data: summary(None, false),
+            data,
             human: format!("{preview}nothing to do\n"),
             exit: ExitStatus::Success,
         });
@@ -272,7 +277,6 @@ fn approve_and_run(
     plans: &Path,
 ) -> Result<Success, CliError> {
     validate(plan, &engine.protected, session.journal(), &RealFs)?;
-    prune_pins(session, plan);
     match approve(plan, preview, engine.approval(ctx, args.yes)) {
         Approval::Approved => {}
         Approval::Declined => return Err(declined()),
@@ -298,6 +302,7 @@ fn approve_and_run(
             )));
         }
     }
+    prune_pins(session, plan);
     let applied = apply_approved(ctx, engine, session, plan)?;
     let mut data = summary_json(
         report,

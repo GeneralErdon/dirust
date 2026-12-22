@@ -536,7 +536,7 @@ The full list of rulings is in `docs/superpowers/plans/2026-12-18-m2b-ai-templat
 3. **Pruning keeps the pin of a file that a later, not undone operation moved away.** Undoing that operation brings the file back, still hand-placed (§9.2).
 4. **Undo of an operation that only pinned** is a plan with no actions; applying it marks the operation undone and deletes its pins (§16.2).
 5. **After a crash**, placements still `pending` count as pins for previews, and `organize` plans again when opening the session changed the pins (§9.1).
-6. **Clash suffixes.** A file named `… (n)` (1 to 3 digits) that sits where its name without the suffix belongs is already placed. Otherwise the suffix is an ordinary part of the stem (§6.3).
+6. **Clash suffixes.** A file named `… (n)` (1 to 3 digits) that sits where its name without the suffix belongs is already placed, unless an earlier rule matches the full name. Otherwise the suffix is an ordinary part of the stem (§6.3).
 7. **`~`** is an unsafe folder name after sanitizing too, for captures and assignments (§8.3).
 8. **`--no-examples`** lists only well-known extensions; the others are counted together as `"*"`, because they may be a piece of a name (§5).
 9. **The folder's own path** is cut to 64 characters when it alone breaks the 16 KiB budget (§5.1).
