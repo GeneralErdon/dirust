@@ -160,6 +160,13 @@ pub fn human_usage(u: &Usage, tree: &Tree) -> String {
             "not counted: {unreadable} unreadable, {elsewhere} on other filesystems or btrfs subvolumes (listed below)"
         );
     }
+    if u.totals.hard_links > 0 {
+        let _ = writeln!(
+            out,
+            "{} more hard link(s) to files already counted: each file counts only in the first folder found, so other folders with it show less",
+            u.totals.hard_links
+        );
+    }
     if total == 0 && u.totals.apparent_bytes > 0 {
         let _ = writeln!(
             out,

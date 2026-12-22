@@ -274,13 +274,13 @@ pub fn measure(req: &UsageRequest, fs: &dyn FileSystem) -> Result<Usage, Organiz
         path: source.clone(),
         source: cause,
     };
-    let meta = std::fs::symlink_metadata(&source).map_err(io_err)?;
-    let on = device(&meta);
-    let root_bytes = disk_bytes(&source, &meta);
-
     // On Windows this is the `\\?\` form: without it long paths fail, and
     // names ending in a dot or a space point to something else.
-    let start = std::fs::canonicalize(&source).map_err(io_err)?;
+    let start = std::fs::canonicalize(&req.source).map_err(io_err)?;
+    let meta = std::fs::symlink_metadata(&start).map_err(io_err)?;
+    let on = device(&meta);
+    let root_bytes = disk_bytes(&start, &meta);
+
     let mut walk = Walk::new(req.top, root_bytes);
     let first = list(&start, on, req.top).map_err(io_err)?;
     let mut level = walk.add_level(vec![(start, 0, Ok(first))]);

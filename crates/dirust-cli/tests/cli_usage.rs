@@ -205,3 +205,24 @@ fn unreadable_folders_are_said_and_exit_is_zero() {
     assert!(out.contains("locked"), "{out}");
     assert_eq!(d["not_counted"]["unreadable"]["paths"][0], "locked");
 }
+
+#[cfg(unix)]
+#[test]
+fn hard_links_counted_elsewhere_are_said() {
+    let env = Env::new();
+    file(&env, "a.bin", 64);
+    assert!(!human(&env, &[]).contains("hard link"));
+    fs::create_dir(env.src.join("copy")).unwrap();
+    fs::hard_link(env.src.join("a.bin"), env.src.join("copy/a.bin")).unwrap();
+    let out = human(&env, &[]);
+    assert!(out.contains("1 more hard link(s)"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn names_cannot_reorder_the_line() {
+    let env = Env::new();
+    file(&env, "photo\u{202e}gpj.exe", 64);
+    let out = human(&env, &[]);
+    assert!(!out.contains('\u{202e}'), "{out}");
+}

@@ -444,11 +444,16 @@ pub fn printable(text: &str) -> String {
 }
 
 /// A path or name inside human text: every control character replaced, line
-/// breaks included, so it cannot fake a line of the output.
+/// breaks included, so it cannot fake a line of the output. So are the
+/// characters that reverse the text direction (`exe.jpg` for `gpj.exe`).
 pub fn one_line(name: impl Display) -> String {
     name.to_string()
         .chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .map(|c| match c {
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => '\u{fffd}',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
         .collect()
 }
 
