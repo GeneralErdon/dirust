@@ -337,6 +337,7 @@ fn result_json(plan: &Plan, applied: &ApplyReport, session: &Session) -> Value {
         "unchanged": unchanged,
         "failed": failed,
         "skipped": skipped,
+        "attributes_lost": applied.attributes_lost.len(),
         "operation_id": applied.operation.0,
         "reconciled": session.reconciled(),
     })

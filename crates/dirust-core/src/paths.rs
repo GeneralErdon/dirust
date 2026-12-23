@@ -220,6 +220,13 @@ impl ProtectedPaths {
         self.subtrees.iter().any(|p| is_within(path, p))
     }
 
+    /// Whether `path` is a folder many unrelated things share: home, anything
+    /// above it, a system folder, or the temp dir itself. What lies directly
+    /// in it says nothing about the folders below.
+    pub(crate) fn is_shared_root(&self, path: &Path) -> bool {
+        self.is_protected(path) || self.temps.iter().any(|t| same_path(path, t))
+    }
+
     /// Canonicalized OS temp dir (for the temp-path rule).
     pub fn temp_dir(&self) -> &Path {
         &self.temp_dir

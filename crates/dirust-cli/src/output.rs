@@ -326,6 +326,10 @@ impl From<OrganizeError> for CliError {
                 CliError::new(ErrorCode::RootIsProject, message)
                     .with_details(json!({ "marker": marker }))
             }
+            OrganizeError::InsideProject { project, marker } => {
+                CliError::new(ErrorCode::RootIsProject, message)
+                    .with_details(json!({ "marker": marker, "project": path_to_json(&project) }))
+            }
             OrganizeError::InvalidExclude { glob, .. } => {
                 CliError::new(ErrorCode::UsageError, message).with_details(json!({ "glob": glob }))
             }

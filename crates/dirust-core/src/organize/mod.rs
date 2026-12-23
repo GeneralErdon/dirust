@@ -84,6 +84,14 @@ pub enum OrganizeError {
         /// The marker found.
         marker: String,
     },
+    /// The source lies inside a project, a repository or an app bundle.
+    #[error("the folder is inside the project {} (`{marker}`); organizing it would break it", project.display())]
+    InsideProject {
+        /// The project's own folder.
+        project: PathBuf,
+        /// The marker found in it, or the bundle's name.
+        marker: String,
+    },
     /// An exclude glob does not compile.
     #[error("invalid exclude glob `{glob}`: {reason}")]
     InvalidExclude {

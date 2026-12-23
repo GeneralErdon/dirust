@@ -497,6 +497,46 @@ impl Journal {
         self.insert_action(op, seq, action, ActionStatus::Pending, None)
     }
 
+    /// [`Journal::record_pending`] for a folder about to be removed, with the
+    /// permission bits it has now.
+    pub fn record_pending_removal(
+        &mut self,
+        op: OperationId,
+        seq: u32,
+        action: &Action,
+        mode: Option<u32>,
+    ) -> Result<ActionId, JournalError> {
+        self.before_write()?;
+        let action_json = serde_json::to_string(action).map_err(json_err)?;
+        self.conn.execute(
+            "INSERT INTO actions (operation_id, seq, action_json, status, dir_mode) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![op.0, seq, action_json, ActionStatus::Pending.as_str(), mode],
+        )?;
+        Ok(ActionId(self.conn.last_insert_rowid()))
+    }
+
+    /// Folders `op` removed → the permission bits they had, where recorded.
+    pub fn removed_dir_modes(
+        &self,
+        op: OperationId,
+    ) -> Result<HashMap<PathBuf, u32>, JournalError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT action_json, dir_mode FROM actions \
+             WHERE operation_id = ?1 AND status = ?2 AND dir_mode IS NOT NULL",
+        )?;
+        let rows = stmt.query_map(params![op.0, ActionStatus::Done.as_str()], |r| {
+            let text: String = r.get(0)?;
+            Ok((from_json_col::<Action>(0, &text)?, r.get(1)?))
+        })?;
+        let mut modes = HashMap::new();
+        for row in rows {
+            if let (Action::RemoveEmptyDir { path }, mode) = row? {
+                modes.insert(path, mode);
+            }
+        }
+        Ok(modes)
+    }
+
     /// Record an action that will not touch disk directly as `skipped`.
     pub fn record_skipped(
         &mut self,

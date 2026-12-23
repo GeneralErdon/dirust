@@ -285,6 +285,12 @@ pub fn outcome_counts(plan: &Plan, report: &ApplyReport) -> ([usize; 4], String)
             }
         }
     }
+    if !report.attributes_lost.is_empty() {
+        problems.push_str(&format!(
+            "  note: {} file(s) lost their tags or other extended attributes; the destination's filesystem does not keep them\n",
+            report.attributes_lost.len()
+        ));
+    }
     ([done, unchanged, skipped, failed], problems)
 }
 

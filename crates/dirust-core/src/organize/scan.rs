@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use globset::{GlobSet, GlobSetBuilder};
 
+use super::OrganizeError;
 use super::report::{Skip, SkipReason};
 use crate::config::exclude_glob;
 use crate::paths::ProtectedPaths;
@@ -105,6 +106,40 @@ pub fn build_exclude(globs: &[String]) -> Result<GlobSet, (String, globset::Erro
         builder.add(exclude_glob(glob).map_err(|e| (glob.clone(), e))?);
     }
     builder.build().map_err(|e| (globs.join(", "), e))
+}
+
+/// Refuse a source that is a project or lies inside one: moving its files
+/// would break the project. The search stops at home (where dotfiles are
+/// often a repository), at system folders and at the temp folder.
+pub(crate) fn refuse_project(
+    source: &Path,
+    protected: &ProtectedPaths,
+) -> Result<(), OrganizeError> {
+    let marker = root_project_marker(source).map_err(|e| OrganizeError::Io {
+        path: source.to_path_buf(),
+        source: e,
+    })?;
+    if let Some(marker) = marker {
+        return Err(OrganizeError::RootIsProject { marker });
+    }
+    for dir in source
+        .ancestors()
+        .take_while(|dir| !protected.is_shared_root(dir))
+    {
+        let bundle = dir
+            .file_name()
+            .filter(|name| is_bundle(name))
+            .map(|name| name.to_string_lossy().into_owned());
+        // A folder above that cannot be listed says nothing.
+        let marker = bundle.or_else(|| root_project_marker(dir).ok().flatten());
+        if let Some(marker) = marker {
+            return Err(OrganizeError::InsideProject {
+                project: dir.to_path_buf(),
+                marker,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The first project marker directly inside `root`, if any.

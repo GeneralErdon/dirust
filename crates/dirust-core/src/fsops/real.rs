@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
 
-use super::{EntryKind, FileSystem, noreplace};
+use super::{Copied, EntryKind, FileIdentity, FileSystem, attrs, noreplace};
 use crate::plan::FileStamp;
 
 /// [`FileSystem`] backed by `std::fs` and the per-OS no-replace rename.
@@ -27,6 +27,21 @@ impl FileSystem for RealFs {
         Ok((kind, FileStamp::from_metadata(&meta)?))
     }
 
+    fn identity(&self, path: &Path) -> io::Result<FileIdentity> {
+        let meta = fs::symlink_metadata(path)?;
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+        };
+        #[cfg(not(unix))]
+        let inode = None;
+        Ok(FileIdentity {
+            stamp: FileStamp::from_metadata(&meta)?,
+            inode,
+        })
+    }
+
     fn exists_no_follow(&self, path: &Path) -> io::Result<bool> {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(true),
@@ -39,19 +54,55 @@ impl FileSystem for RealFs {
         fs::create_dir(path)
     }
 
+    #[cfg(unix)]
+    fn dir_mode(&self, path: &Path) -> io::Result<Option<u32>> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(path)?.permissions().mode();
+        Ok(Some(mode & 0o7777))
+    }
+
+    #[cfg(not(unix))]
+    fn dir_mode(&self, _path: &Path) -> io::Result<Option<u32>> {
+        Ok(None)
+    }
+
+    #[cfg(unix)]
+    fn create_dir_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new().mode(mode).create(path)?;
+        // The umask may have taken bits away.
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).inspect_err(|_| {
+            let _ = fs::remove_dir(path);
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn create_dir_with_mode(&self, path: &Path, _mode: u32) -> io::Result<()> {
+        fs::create_dir(path)
+    }
+
     fn rename_noreplace(&self, from: &Path, to: &Path) -> io::Result<()> {
         noreplace::rename_noreplace(from, to)
     }
 
-    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<Copied> {
         let mut src = fs::File::open(from)?;
         let meta = src.metadata()?;
-        let mut dst = fs::File::options().write(true).create_new(true).open(to)?;
+        let mut options = fs::File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut dst = options.open(to)?;
         let result = (|| {
             io::copy(&mut src, &mut dst)?;
+            // Before the permissions: a read-only file refuses attributes.
+            let kept = attrs::copy_attributes(&src, &dst);
             dst.set_permissions(meta.permissions())?;
             dst.set_modified(meta.modified()?)?;
-            dst.sync_all()
+            dst.sync_all()?;
+            Ok(Copied {
+                attributes_lost: !kept,
+            })
         })();
         if result.is_err() {
             drop(dst);

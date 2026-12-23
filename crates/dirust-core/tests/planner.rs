@@ -376,6 +376,48 @@ fn project_root_is_refused() {
 }
 
 #[test]
+fn folder_inside_a_project_is_refused() {
+    let t = world();
+    old_file(&t.src.join("Cargo.toml"), b"");
+    old_file(&t.src.join("src/deep/main.rs"), b"fn main() {}");
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.source = t.src.join("src/deep");
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::InsideProject { project, marker })
+            if project == t.src && marker == "Cargo.toml"
+    ));
+}
+
+#[test]
+fn inside_of_an_app_bundle_is_refused() {
+    let t = world();
+    let inside = t.src.join("Pictures.photoslibrary/originals");
+    old_file(&inside.join("a.jpg"), b"x");
+    let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);
+    r.source = inside.clone();
+    r.dest = inside;
+    assert!(matches!(
+        organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed),
+        Err(OrganizeError::InsideProject { marker, .. }) if marker == "Pictures.photoslibrary"
+    ));
+}
+
+/// Dotfiles are often a repository in home: its folders stay usable.
+#[test]
+fn a_repository_in_home_does_not_block_its_folders() {
+    let t = world();
+    let home = t.base.join("home");
+    fs::create_dir_all(home.join(".git")).unwrap();
+    let downloads = home.join("Downloads");
+    old_file(&downloads.join("a.jpg"), b"x");
+    let mut r = req(&t, &downloads, "by-type", FolderLanguage::En);
+    r.source = downloads;
+    let (plan, _) = organize_plan_with(&r, &RealFs, SystemTime::now(), &fixed).unwrap();
+    assert_eq!(plan.summary().moves, 1);
+}
+
+#[test]
 fn invalid_exclude_is_reported() {
     let t = world();
     let mut r = req(&t, &t.src, "by-type", FolderLanguage::En);

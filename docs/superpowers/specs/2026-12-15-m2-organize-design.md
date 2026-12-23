@@ -324,7 +324,7 @@ All in `dirust-core`, no printing: config load/save, template parse/validate/ren
 
 ## 15. Amendments from the plan audit (2026-12-16)
 
-- **Project roots.** If the source directory itself contains a §7.2 opaque marker (`Cargo.toml`, `.git`, …), `organize` refuses with `root_is_project` (exit 1). Otherwise a non-`-R` run would move a project's top-level files out of it.
+- **Project roots.** If the source directory itself contains a §7.2 opaque marker (`Cargo.toml`, `.git`, …), `organize` refuses with `root_is_project` (exit 1). Otherwise a non-`-R` run would move a project's top-level files out of it. Amended 2026-12-22: the same error covers a source that is a bundle or lies inside a project or bundle; the search upwards stops at home, system folders and the temp folder.
 - **New error code `already_exists`** (exit 1) for `template new` on an existing name. An invalid template name is `usage_error`. A missing source is M1's `not_found`.
 - **Interactive approval.** "Interactive" keeps M1's meaning (stdin and stdout are TTYs, no `--no-input`), so the y/N prompt still appears under `--json` in a terminal. Only `auto_approve` is ignored under `--json`.
 - **Dry runs validate.** `--dry-run` and `--plan-out` also run M1 validation, so a preview never shows a plan that applying would reject.

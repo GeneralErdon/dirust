@@ -5,7 +5,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use super::JournalError;
 
 /// Schema version written by this build.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const V1: &str = "
 CREATE TABLE operations (
@@ -46,6 +46,10 @@ CREATE TABLE pins (
 CREATE INDEX pins_operation ON pins(operation_id);
 ";
 
+/// v3: permission bits of a removed folder, so undo brings it back as private
+/// as it was.
+const V3: &str = "ALTER TABLE actions ADD COLUMN dir_mode INTEGER;";
+
 /// Read the schema version.
 pub fn version(conn: &Connection) -> Result<i64, JournalError> {
     Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -64,6 +68,9 @@ pub fn migrate(conn: &mut Connection) -> Result<(), JournalError> {
     }
     if current < 2 {
         tx.execute_batch(V2)?;
+    }
+    if current < 3 {
+        tx.execute_batch(V3)?;
     }
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;

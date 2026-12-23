@@ -11,7 +11,7 @@ mod common;
 use common::{World, exists};
 use dirust_core::execute::{ApplyError, ApplyReport};
 use dirust_core::fsops::faulty::{Fault, FaultyFs, FsOp};
-use dirust_core::fsops::{EntryKind, FileSystem, RealFs};
+use dirust_core::fsops::{Copied, EntryKind, FileIdentity, FileSystem, RealFs};
 use dirust_core::journal::{ActionStatus, Journal};
 use dirust_core::plan::{Action, FileStamp, Plan, temp_name_for};
 use dirust_core::progress::{CancelToken, NoProgress};
@@ -339,6 +339,16 @@ impl FileSystem for PeekFs<'_> {
     fn entry(&self, path: &Path) -> io::Result<(EntryKind, FileStamp)> {
         self.inner.entry(path)
     }
+    fn identity(&self, path: &Path) -> io::Result<FileIdentity> {
+        self.inner.identity(path)
+    }
+    fn dir_mode(&self, path: &Path) -> io::Result<Option<u32>> {
+        self.inner.dir_mode(path)
+    }
+    fn create_dir_with_mode(&self, path: &Path, mode: u32) -> io::Result<()> {
+        self.peek("create_dir", path);
+        self.inner.create_dir_with_mode(path, mode)
+    }
     fn exists_no_follow(&self, path: &Path) -> io::Result<bool> {
         self.inner.exists_no_follow(path)
     }
@@ -350,7 +360,7 @@ impl FileSystem for PeekFs<'_> {
         self.peek("rename", from);
         self.inner.rename_noreplace(from, to)
     }
-    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn copy_preserving(&self, from: &Path, to: &Path) -> io::Result<Copied> {
         self.peek("copy", from);
         self.inner.copy_preserving(from, to)
     }

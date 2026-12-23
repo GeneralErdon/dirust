@@ -29,12 +29,21 @@ dirust undo                                  # put everything back
 - Left in place, and reported by reason: files modified in the last minute or
   still being downloaded (`.part`, `.crdownload`…), hidden files, symlinks,
   folders that look like a project or an app bundle (`.git`, `Cargo.toml`,
-  `package.json`…), anything protected. A source folder that is itself a
-  project is refused (`root_is_project`).
+  `package.json`…), anything protected. A source folder that is
+  itself a project or bundle, or lies inside one, is refused
+  (`root_is_project`). A repository in home itself (dotfiles) does not
+  block the folders in it.
 - Dates come from EXIF (photos), the container (videos), then birth time,
   then modification time.
 - With `-R`, folders emptied by the move are removed (only if empty) and come
-  back with `undo`.
+  back with `undo`, with the permissions they had (not their dates, tags or
+  ACLs).
+- Moving to **another disk** is a verified copy, then the original is removed;
+  if it changed meanwhile it stays (`source_changed`). Permissions, date and,
+  on Linux and macOS, tags and other extended attributes are kept; files that
+  lost some because the disk cannot store them are counted (`attributes_lost`).
+  Not kept: Windows alternate data streams, macOS ACLs, hard links between
+  files (each becomes its own copy) and the holes of sparse files.
 
 ## Disk usage
 
@@ -147,7 +156,7 @@ case. A capture can be used in the `path` of the same rule.
   (Feb 30) makes the rule not match.
 - Folder names that come from a file name are never hidden, a project marker
   or an app bundle (`.git`, `package.json`, `X.app`…), and nothing is moved
-  into an existing project: those files stay, as `unsafe_target`.
+  into a project below the destination: those files stay, as `unsafe_target`.
 - A file that got a ` (1)` because of a name clash stays in its folder on later
   runs; the suffix does not become part of the captured text there.
 - Limits: 256 characters and 16 captures per pattern.

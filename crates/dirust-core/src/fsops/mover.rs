@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
-use super::FileSystem;
+use super::{Copied, FileSystem};
 
 /// How the file got to its destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub enum MoveOutcome {
     /// Same filesystem: atomic no-replace rename.
     Renamed,
     /// Different filesystems: copied, hash-verified, renamed into place, source removed.
-    CopiedAcrossDevices,
+    CopiedAcrossDevices(Copied),
 }
 
 /// Why a move did not happen (or did not finish).
@@ -24,6 +24,10 @@ pub enum MoveError {
     /// The copy's hash differed from the source; the copy was removed.
     #[error("copy verification failed")]
     VerifyFailed,
+    /// The source was edited or replaced while it was being copied; it was
+    /// kept and the copy removed.
+    #[error("the source changed while it was being copied")]
+    SourceChanged,
     /// Any other I/O failure. The source is never removed unless the
     /// destination is complete and durable.
     #[error(transparent)]
@@ -33,8 +37,8 @@ pub enum MoveError {
 /// Move `from` to `to` without ever replacing an existing entry.
 ///
 /// Across devices: copy to `to.parent()/temp_name`, compare BLAKE3 hashes,
-/// no-replace rename into place, fsync the directory, and only then remove
-/// the source. On failure before the source removal, the copy is deleted.
+/// no-replace rename into place, fsync the directory, check that the source is
+/// still the file that was copied, and only then remove it. On failure before the source removal, the copy is deleted.
 pub fn move_file(
     fs: &dyn FileSystem,
     from: &Path,
@@ -45,7 +49,7 @@ pub fn move_file(
         Ok(()) => Ok(MoveOutcome::Renamed),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(MoveError::AlreadyExists),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            copy_across(fs, from, to, temp_name).map(|()| MoveOutcome::CopiedAcrossDevices)
+            copy_across(fs, from, to, temp_name).map(MoveOutcome::CopiedAcrossDevices)
         }
         Err(e) => Err(MoveError::Io(e)),
     }
@@ -56,15 +60,16 @@ fn copy_across(
     from: &Path,
     to: &Path,
     temp_name: &OsStr,
-) -> Result<(), MoveError> {
+) -> Result<Copied, MoveError> {
     let parent = to
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "destination has no parent"))?;
     let tmp = parent.join(temp_name);
 
+    let before = fs.identity(from)?;
     // copy_preserving removes its own partial copy on failure, and may fail
     // before creating anything: whatever is at `tmp` now is not ours.
-    fs.copy_preserving(from, &tmp)?;
+    let copied = fs.copy_preserving(from, &tmp)?;
 
     let verified = match (fs.hash_file(from), fs.hash_file(&tmp)) {
         (Ok(a), Ok(b)) => a == b,
@@ -93,8 +98,21 @@ fn copy_across(
         return Err(MoveError::Io(e));
     }
 
+    // Verifying takes a while for a big file: whatever another program saved
+    // in the source meanwhile exists only there.
+    match fs.identity(from) {
+        Ok(now) if now == before => {}
+        Ok(_) => {
+            let _ = fs.remove_file(to);
+            return Err(MoveError::SourceChanged);
+        }
+        // Someone else removed it: the copy may be the last one, keep it.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(copied),
+        Err(e) => return Err(MoveError::Io(e)),
+    }
+
     // The destination is complete, verified and durable. If removing the source
     // fails, both copies remain and the error is reported (no data lost).
     fs.remove_file(from)?;
-    Ok(())
+    Ok(copied)
 }
